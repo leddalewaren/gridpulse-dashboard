@@ -6,9 +6,9 @@ A dashboard for the U.S. power grid, with an agent you can ask questions in plai
 
 It pulls live demand, generation, prices and weather for the seven U.S. grid markets and the Bonneville Power Administration, and puts them on one page. The agent in the corner answers questions from the same data the charts use.
 
-This was a team project at Dartmouth in 2026. I interviewed six utility operators and energy traders before we settled on a first version. Their daily reports had gaps, so live numbers went ahead of forecasts. Most of the code is mine, written with Claude Code. It's a prototype, and we handed it back to the school when the team graduated.
+This was a team project at Dartmouth in 2026. I interviewed six utility operators and energy traders before we settled on a first version. Their daily reports had gaps, so we built live numbers before forecasts. Most of the code is mine, written with Claude Code. It's a prototype, and we handed it back to the school when the team graduated. This is a clean copy of a private repo, so the history here is short.
 
-![Generation by fuel across all the markets](docs/generation-mix.png)
+![Risk score by market for the next 48 hours, each in its own local time](docs/risk-score.png)
 
 ## Run it
 
@@ -36,7 +36,7 @@ gridpulse queue --tech solar --stats
 
 | File | What it does |
 |---|---|
-| `gridpulse/_http.py` | One HTTP client for everything. It retries a timeout up to three times and waits longer each time. |
+| `gridpulse/_http.py` | One HTTP client for everything. It tries a request up to three times and waits longer each time. |
 | `gridpulse/eia.py` | Federal demand, generation and gas data, cached for five minutes. If the API goes down it returns the last good copy. |
 | `gridpulse/caiso.py`, `nyiso.py`, `pjm.py`, ... | One client for each grid operator. PJM allows six requests a minute, so its prices have a 15-second cache of their own. |
 | `gridpulse/client.py` | The `GridPulse` object. The page, the command line and the agent all go through it. |
