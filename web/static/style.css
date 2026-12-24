@@ -1,0 +1,168 @@
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap');
+
+* { box-sizing: border-box; }
+
+:root {
+  --bg:           #0b0c0e;
+  --bg-elev:      #111317;
+  --bg-elev-2:    #15181d;
+  --border:       #1f242c;
+  --border-soft:  #181c22;
+  --text:         #e5e7eb;
+  --text-mute:    #9ba2ad;
+  --text-faint:   #6b7280;
+  --text-faintr:  #4b5563;
+  --accent:       #4ade80;
+  --accent-dim:   #166534;
+}
+
+html, body {
+  background: var(--bg);
+  color: var(--text);
+}
+
+body {
+  font-family: 'Inter', ui-sans-serif, system-ui, -apple-system, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  font-feature-settings: "cv11", "ss01";
+}
+
+.font-mono, code, pre, kbd { font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace; }
+
+/* ── Global de-bubbling: soften the "SaaS card" look ─────────────────── */
+/* Cards become flatter panels with hairline borders and tighter radius. */
+.bg-gray-900, .bg-gray-950\/95 { background-color: var(--bg-elev) !important; }
+.bg-gray-950 { background-color: var(--bg) !important; }
+.bg-gray-800 { background-color: var(--bg-elev-2) !important; }
+.border-gray-800 { border-color: var(--border-soft) !important; }
+.border-gray-700 { border-color: var(--border) !important; }
+
+.rounded-xl, .rounded-lg { border-radius: 4px !important; }
+.rounded-md { border-radius: 3px !important; }
+
+/* Quiet the omnipresent uppercase tracking-wider labels */
+.uppercase.tracking-wider {
+  text-transform: none !important;
+  letter-spacing: 0 !important;
+  font-weight: 500 !important;
+  color: var(--text-faint) !important;
+}
+
+/* Section headings */
+h2.text-base { font-size: 0.8125rem; font-weight: 600; color: var(--text); letter-spacing: -0.005em; }
+
+/* Numeric values are the focal point — tighten and use mono */
+.font-mono { font-variant-numeric: tabular-nums; }
+
+/* ── Buttons ─────────────────────────────────────────────────────────── */
+.iso-btn, .lmp-iso-btn, .map-tab {
+  padding: 0.2rem 0.6rem;
+  border-radius: 3px;
+  font-size: 0.7rem;
+  font-weight: 500;
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--text-mute);
+  cursor: pointer;
+  transition: all 0.12s ease;
+}
+.iso-btn:hover, .lmp-iso-btn:hover, .map-tab:hover {
+  background: var(--bg-elev-2);
+  color: var(--text);
+  border-color: #2d333d;
+}
+.iso-btn.active, .lmp-iso-btn.active, .map-tab.active {
+  background: transparent;
+  color: var(--text);
+  border-color: var(--text-mute);
+  box-shadow: inset 0 -2px 0 var(--text-mute);
+  border-radius: 3px 3px 0 0;
+}
+
+/* Download CSV button */
+.dl-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.5rem;
+  height: 1.5rem;
+  border-radius: 3px;
+  border: 1px solid var(--border-soft);
+  background: transparent;
+  color: var(--text-faintr);
+  cursor: pointer;
+  transition: all 0.12s ease;
+  flex-shrink: 0;
+}
+.dl-btn:hover { background: var(--bg-elev-2); color: var(--text-mute); border-color: var(--border); }
+.dl-btn:active { color: var(--accent); }
+
+/* Gas time range toggle */
+.gas-range-btn {
+  padding: 0.1rem 0.45rem;
+  border-radius: 2px;
+  font-size: 0.65rem;
+  font-weight: 500;
+  border: 1px solid var(--border-soft);
+  background: transparent;
+  color: var(--text-faint);
+  cursor: pointer;
+  transition: all 0.12s ease;
+}
+.gas-range-btn:hover { color: var(--text); border-color: var(--border); }
+.gas-range-btn.active { background: var(--bg-elev-2); color: var(--text); border-color: var(--border); }
+
+/* Pin button */
+.pin-btn {
+  position: absolute;
+  top: 0.35rem;
+  right: 0.35rem;
+  font-size: 0.65rem;
+  opacity: 0.25;
+  cursor: pointer;
+  transition: opacity 0.15s;
+  background: none;
+  border: none;
+  padding: 0;
+  line-height: 1;
+}
+.pin-btn:hover, .pin-btn.pinned { opacity: 1; }
+
+/* Plotly modebar off */
+.js-plotly-plot .plotly .modebar { display: none !important; }
+
+/* Driver tooltips */
+.driver-row { position: relative; }
+.driver-row .driver-tip { display: none; }
+.driver-row:hover .driver-tip { display: block; }
+.driver-label { color: var(--text-mute); }
+
+/* No more pulse animations */
+.animate-pulse { animation: none !important; }
+
+/* Subtler scrollbar */
+::-webkit-scrollbar { width: 6px; height: 6px; }
+::-webkit-scrollbar-track { background: var(--bg); }
+::-webkit-scrollbar-thumb { background: #232830; border-radius: 3px; }
+::-webkit-scrollbar-thumb:hover { background: #2d333d; }
+
+/* Select element */
+select {
+  appearance: none;
+  background-image: linear-gradient(45deg, transparent 50%, var(--text-faint) 50%),
+                    linear-gradient(135deg, var(--text-faint) 50%, transparent 50%);
+  background-position: calc(100% - 12px) center, calc(100% - 7px) center;
+  background-size: 5px 5px, 5px 5px;
+  background-repeat: no-repeat;
+  padding-right: 1.75rem !important;
+}
+
+/* Soften violet/green badge variants used inline */
+[class*="bg-violet-950"], [class*="bg-violet-900"] {
+  background-color: rgba(124, 58, 237, 0.08) !important;
+}
+[class*="border-violet"] { border-color: rgba(124, 58, 237, 0.25) !important; }
+[class*="text-violet"] { color: #b4a5ff !important; }
+
+/* Section spacing tweaks */
+main, .max-w-screen-xl { padding-top: 1.25rem !important; }
