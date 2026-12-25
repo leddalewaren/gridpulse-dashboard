@@ -60,13 +60,13 @@ The national total is EIA's sum of all utilities, corrected by the same amounts.
 
 ## The demand forecast
 
-EIA publishes the grid operators' own forecasts, but only until midnight. GridPulse makes its own for the next 48 hours, for the whole country and eight regions. It's a regression on the last 56 days: hour of the day, kind of day, and the temperature and sunlight in 42 cities. It is refitted every time from the newest data. Thanksgiving, Christmas and eight other days follow curves learned from the past eight years.
+EIA publishes the grid operators' own forecasts, but only until midnight. On their own sites some operators look days ahead, each in its own form. GridPulse makes one forecast for the next 48 hours, in the same form for the whole country and eight regions. It's a regression on the last 56 days: hour of the day, kind of day, and the temperature and sunlight in 42 cities. It is refitted every time from the newest data. Thanksgiving, Christmas and eight other days follow curves learned from the past eight years.
 
 `scripts/backtest.py` replays the past year with what was known at each moment, weather forecasts included. For the whole country the forecast was off by 1.9% on average for the first 24 hours, and "same as yesterday" by 3.5%. The hardest region is New England, with 4.1%.
 
-The grid operators' own forecasts are better. Added up, they were off by 0.9%, against 2.0% for GridPulse over the same hours, and they win in all seven regions where the two can be compared. What GridPulse adds is the time after midnight, where theirs end.
+The grid operators' own forecasts are better. For the whole country they were off by 0.9%, against 2.0% for GridPulse over the same hours. By region, their lead runs from 0.1 points in the Mid-Atlantic to 1.1 in New England. And the comparison is kind to GridPulse, whose forecast begins an hour ahead, while most of theirs were made the day before. What GridPulse adds is one forecast in the same form for every region, which goes on where the federal data stops.
 
-That comparison has a trap. Some operators' forecasts are above or below EIA's demand in every usual hour, often because the two don't count the same things. The Midwest's is about 2% higher, though by the operator's own count it is right on average. The script takes such a steady gap out, and the page and the agent mention it.
+That comparison has a trap. Some operators' forecasts are above or below EIA's demand in every usual hour, often because the two don't count the same things. The Midwest's is about 2% higher, though by the operator's own count it is right on average. The script takes such a steady gap out, and the page and the agent mention it. In the Plains it is about 10%, too much for a fair comparison, so that region is left out.
 
 `scripts/holidays.py` learns the special days and tests them on years it hasn't seen. On those days, the error for the whole country fell from 3.6% to 2.5%, with the weather as it turned out.
 
