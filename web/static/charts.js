@@ -69,12 +69,14 @@ export const hideTip = () => {
   tip.hidden = true;
 };
 addEventListener("scroll", hideTip, { passive: true });
+addEventListener("pointerdown", (event) => event.pointerType === "touch" && hideTip());
 
 // The same tooltip for the mouse and for the keyboard
 export function withTip(node, title, rows, note) {
   const show = (x, y) => showTip(x, y, title, typeof rows === "function" ? rows() : rows, note);
   node.addEventListener("pointermove", (event) => show(event.clientX, event.clientY));
   node.addEventListener("pointerleave", hideTip);
+  node.addEventListener("click", (event) => show(event.clientX, event.clientY)); // a finger has no other way
   node.addEventListener("focus", () => {
     const b = node.getBoundingClientRect();
     show(b.right, b.top + b.height / 2);
@@ -126,7 +128,8 @@ function responsive(host, draw) {
 
 // ── Lines over time ────────────────────────────────────────────────────────
 
-// series: {name, color, points: [[time, value]], band: [[time, low, high]], thin, dots}
+// series: {name, color, points: [[time, value]], band: [[time, low, high]], thin, dots, joined}. The first point of a
+// `joined` line belongs to another line, from which it goes on
 export function lineChart(host, { series, tz, unit, height = 260, now, digits = 1, daily = false }) {
   const all = series.flatMap((line) => line.points);
   if (!all.length) {
@@ -164,11 +167,11 @@ export function lineChart(host, { series, tz, unit, height = 260, now, digits = 
     });
 
     const levels = ticks(low, high),
-      digits = decimals(levels);
+      places = decimals(levels);
     for (const v of levels)
       chart.append(
         s("line", { class: "grid", x1: box.left, x2: box.right, y1: y(v), y2: y(v) }),
-        s("text", { class: "tick", x: box.left - 8, y: y(v) + 4, "text-anchor": "end" }, number(v, digits)),
+        s("text", { class: "tick", x: box.left - 8, y: y(v) + 4, "text-anchor": "end" }, number(v, places)),
       );
     const marks = daily ? monthTicks(from, to) : dayTicks(from, to, tz, box.right - box.left);
     for (const mark of marks) {
@@ -205,7 +208,7 @@ export function lineChart(host, { series, tz, unit, height = 260, now, digits = 
     const hair = s("line", { class: "hair", y1: box.top, y2: box.bottom, visibility: "hidden" });
     const dots = series.map((line) => s("circle", { r: 4.5, fill: line.color, class: "dot", visibility: "hidden" }));
     chart.append(hair, ...dots);
-    const lookup = series.map((line) => new Map(line.points.map((p) => [p[0], p[1]])));
+    const lookup = series.map((line) => new Map(line.points.slice(line.joined ? 1 : 0).map((p) => [p[0], p[1]])));
     const bands = series.map((line) => new Map((line.band || []).map((p) => [p[0], p])));
     let at = -1;
     const show = (index) => {
@@ -239,7 +242,7 @@ export function lineChart(host, { series, tz, unit, height = 260, now, digits = 
       [hair, ...dots].forEach((mark) => mark.setAttribute("visibility", "hidden"));
       at = -1;
     };
-    chart.addEventListener("pointermove", (event) => {
+    const point = (event) => {
       const t =
         from + ((event.clientX - chart.getBoundingClientRect().left - box.left) / (box.right - box.left)) * (to - from);
       let best = 0;
@@ -247,8 +250,10 @@ export function lineChart(host, { series, tz, unit, height = 260, now, digits = 
         if (Math.abs(step - t) < Math.abs(steps[best] - t)) best = i;
       });
       show(best);
-    });
-    chart.addEventListener("pointerleave", hide);
+    };
+    chart.addEventListener("pointermove", point);
+    chart.addEventListener("click", point);
+    chart.addEventListener("pointerleave", (event) => event.pointerType === "touch" || hide());
     chart.addEventListener("blur", hide);
     chart.addEventListener("keydown", (event) => {
       const move = { ArrowLeft: -1, ArrowRight: 1 }[event.key];
@@ -323,11 +328,11 @@ export function stackChart(host, { rows, keys, tz, unit, height = 240, digits = 
       "aria-label": `Generation by fuel in ${unit}, hour by hour`,
     });
     const levels = ticks(0, high, 4),
-      digits = decimals(levels);
+      places = decimals(levels);
     for (const v of levels)
       chart.append(
         s("line", { class: "grid", x1: box.left, x2: box.right, y1: y(v), y2: y(v) }),
-        s("text", { class: "tick", x: box.left - 8, y: y(v) + 4, "text-anchor": "end" }, number(v, digits)),
+        s("text", { class: "tick", x: box.left - 8, y: y(v) + 4, "text-anchor": "end" }, number(v, places)),
       );
     for (const mark of dayTicks(from, to, tz, box.right - box.left)) {
       const middle = x(mark.t) + slot / 2;

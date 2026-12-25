@@ -91,10 +91,11 @@ export function richText(text) {
     if (bullet.test(line)) {
       const items = [],
         numbered = /^\d/.test(line);
-      for (; i < lines.length && bullet.test(lines[i].trim()); i++)
+      // The points below a numbered line are a list of their own, and the next number goes on where the last one was
+      for (; i < lines.length && bullet.test(lines[i].trim()) && /^\d/.test(lines[i].trim()) === numbered; i++)
         items.push(h("li", {}, inline(lines[i].trim().replace(bullet, ""))));
       i--;
-      out.push(h(numbered ? "ol" : "ul", {}, items));
+      out.push(h(numbered ? "ol" : "ul", { start: numbered ? parseInt(line) : null }, items));
       continue;
     }
     out.push(/^#{1,4}\s/.test(line) ? h("p", {}, h("b", {}, line.replace(/^#+\s/, ""))) : h("p", {}, inline(line)));

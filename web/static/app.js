@@ -11,10 +11,14 @@ import {
   percent,
   clock,
   dayAndClock,
+  when,
   day,
   age,
+  ago,
+  countOn,
   missing,
   HOUR,
+  DAY,
 } from "./format.js";
 import {
   FUELS,
@@ -47,10 +51,23 @@ let regions = {},
   plantKind = "",
   updated = null; // the time of the last good numbers
 let focus = location.hash.slice(1);
+addEventListener("hashchange", () => choose(location.hash.slice(1))); // "Back", from a section to a region
 const tables = {}; // what the "Table" buttons show: {columns, rows} by name
 
-// Runs one part of the page, and tells whether all of it worked. `work` returns false if something is still missing.
+// The last region, for a reload while the address names a section. A browser that refuses cookies refuses this, too
+function remembered(iso) {
+  try {
+    if (iso) sessionStorage.region = iso;
+    return sessionStorage.region;
+  } catch {
+    return "";
+  }
+}
+
+// Runs one part of the page, and tells whether all of it worked. `work` returns false if something is still missing,
+// and LATE if the reader chose something else in the meantime, so that its answer isn't shown.
 // While it loads again, the old numbers stay visible but dimmed
+const LATE = Symbol();
 async function part(host, work) {
   const box = typeof host === "string" ? $(host) : host;
   let complete;
@@ -77,7 +94,9 @@ async function part(host, work) {
     return false;
   } finally {
     box.classList.remove("loading");
+    box.style.minHeight = "";
   }
+  if (complete === LATE) return true;
   box.dataset.drawn = "yes";
   return complete !== false;
 }
@@ -103,7 +122,7 @@ function showTable(name) {
     old = chart.parentElement.querySelector(".data-table"),
     before = old?.scrollTop;
   old?.remove();
-  chart.hidden = on;
+  chart.hidden = on && name in tables; // without a table, the chart's place says why
   if (!on || !tables[name]) return;
   const { columns, rows, newest = 0 } = tables[name],
     table = h("div", { class: "data-table scroll tall" }, dataTable(columns, rows));
@@ -159,7 +178,9 @@ function drawTiles(now) {
     .sort((a, b) => a.price.average - b.price.average);
   const older = now.regions.filter((r) => r.generation && isOld(r.generation.datetime, 3)).map((r) => label(r.iso));
   const warned = now.regions.filter((r) => r.alerts.some((a) => !a.event.endsWith("Watch")));
-  const week = gas?.length > 5 ? (gas.at(-1).price_mmbtu / gas.at(-6).price_mmbtu - 1) * 100 : null;
+  // The last price that is at least a week older. Around holidays, five trading days take longer
+  const before = gas?.findLast((g) => new Date(gas.at(-1).date) - new Date(g.date) >= 7 * DAY),
+    week = before ? (gas.at(-1).price_mmbtu / before.price_mmbtu - 1) * 100 : null;
   $("now").replaceChildren(
     tile(
       "U.S. demand",
@@ -300,7 +321,7 @@ const LAYERS = {
             regions[at[c].region].name,
             [
               { value: percent(value(c), 1), name: "of record demand" },
-              { value: power(at[c].current_mw), name: `hour to ${clock(at[c].datetime, regions[at[c].region].tz)}` },
+              { value: power(at[c].current_mw), name: `hour to ${when(at[c].datetime, regions[at[c].region].tz)}` },
               {
                 value: power(at[c].peak_mw),
                 name: `record, ${day(regions[at[c].region].record_day, { month: "short", year: "numeric" })}`,
@@ -313,7 +334,7 @@ const LAYERS = {
   },
   prices: {
     tab: "Prices",
-    about: "What a megawatt-hour costs right now in the wholesale market",
+    about: "The newest price of a megawatt-hour in the wholesale market",
     draw(data) {
       const at = data.states,
         values = Object.values(at)
@@ -334,7 +355,7 @@ const LAYERS = {
                   { value: dollars(at[c].price), name: "per MWh" },
                   { value: label(at[c].region), name: at[c].zone || `average of ${at[c].zones} zones` },
                 ],
-            at[c].datetime ? `${clock(at[c].datetime, regions[at[c].region].tz)}, ${at[c].market}` : "",
+            at[c].datetime ? `${when(at[c].datetime, regions[at[c].region].tz)}, ${at[c].market}` : "",
           ],
         note: "Grey states have no wholesale market with public prices, need a free key, or gave no answer.",
       };
@@ -539,7 +560,7 @@ const loadMap = () =>
       if (asked === layer && !box.dataset.drawn) $("map-foot").replaceChildren(); // still the legend of the layer before
       throw error;
     });
-    if (asked !== layer) return; // someone chose another layer in the meantime
+    if (asked !== layer) return LATE; // someone chose another layer in the meantime
     const drawn = l.draw(data);
     usMap(box, shapes, {
       ...drawn,
@@ -601,11 +622,13 @@ function demandLines(data, tz) {
       name: "GridPulse forecast",
       color: ORANGE,
       points: [last, ...ahead],
+      joined: true, // the line begins at the newest reading, which is no forecast
       band: coming.map((r) => [time(r), r.low_gw, r.high_gw]),
     });
   series.push(actual);
   const byTime = new Map();
-  for (const l of series) for (const [t, v] of l.points) byTime.set(t, { ...byTime.get(t), [l.name]: v });
+  for (const l of series)
+    for (const [t, v] of l.points.slice(l.joined ? 1 : 0)) byTime.set(t, { ...byTime.get(t), [l.name]: v });
   const names = ["Demand", "Operator's forecast", "GridPulse forecast"].filter((n) => series.some((l) => l.name === n));
   const hours = [...byTime].sort((a, b) => b[0] - a[0]);
   return {
@@ -622,16 +645,35 @@ function choose(iso) {
   const changed = iso !== focus;
   focus = iso;
   history.replaceState(null, "", `#${iso}`);
+  remembered(iso);
   document.querySelectorAll(".card").forEach((card) => {
     const on = card.dataset.iso === iso;
     card.classList.toggle("active", on);
     card.setAttribute("aria-pressed", on);
   });
   if (changed) {
-    forget("demand-chart", "mix", "prices", "history-chart");
+    clearFocus();
     loadFocus();
   }
   showChosen();
+}
+
+// One region's numbers must not stand under the name of the next, not while that loads and not if it fails. The boxes
+// keep their size until something new is in them, so that nothing jumps
+function clearFocus() {
+  const boxes = ["demand-chart", "mix", "prices", "history-chart"];
+  forget(...boxes);
+  for (const id of boxes) {
+    $(id).observer?.disconnect(); // or it would draw the old chart again when the page gets narrower
+    $(id).style.minHeight = `${$(id).offsetHeight}px`;
+  }
+  const words = ["focus-about", "demand-note", "mix-about", "mix-note", "prices-about", "prices-note"];
+  for (const id of [...boxes, ...words, "demand-legend", "history-about", "history-legend", "history-note"])
+    $(id).replaceChildren();
+  for (const name of ["demand", "history"]) {
+    delete tables[name];
+    showTable(name);
+  }
 }
 
 // Moves the page only if the chosen region is out of sight. The cards stay in view too, where both have room. On a
@@ -658,11 +700,11 @@ function loadFocus() {
     generation = get(`/api/generation?iso=${iso}`);
   const chart = part("demand-chart", async (box) => {
     const data = await demand;
-    if (stale()) return;
+    if (stale()) return LATE;
     const drawn = demandLines(data, region.tz),
       last = data.actual.at(-1);
     $("focus-about").textContent =
-      `${power(last.mw)} in the hour to ${clock(last.datetime, region.tz)}. The record is ${power(region.record_mw)}, from ${day(region.record_day, { month: "long", year: "numeric" })}.`;
+      `${power(last.mw)} in the hour to ${when(last.datetime, region.tz)}. The record is ${power(region.record_mw)}, from ${day(region.record_day, { month: "long", year: "numeric" })}.`;
     $("demand-legend").replaceChildren(legend(drawn.items));
     $("demand-note").textContent = [data.usual_error, data.operator_note, data.forecast_problem]
       .filter(Boolean)
@@ -673,18 +715,20 @@ function loadFocus() {
     return !data.forecast_problem;
   });
   part("mix", async (box) => {
-    if (!box.dataset.drawn) $("mix-about").textContent = $("mix-note").textContent = "";
     const data = await generation;
-    if (stale()) return;
+    if (stale()) return LATE;
     drawMix(box, data);
-    part("history-chart", async (chart) => drawHistory(chart, data, region));
+  });
+  part("history-chart", async (box) => {
+    const data = await generation;
+    if (stale()) return LATE;
+    drawHistory(box, data, region);
   });
   Promise.all([demand, generation]).then(
     ([used, made]) => stale() || $("mix-note").append(fromElsewhere(used, made)),
     () => {}, // the panel of the one that failed says so
   );
   part("prices", async (box) => {
-    $("prices-about").textContent = $("prices-note").textContent = "";
     if (!region.market) {
       box.replaceChildren(
         h(
@@ -703,10 +747,10 @@ function loadFocus() {
       return;
     }
     const data = await get(`/api/prices?iso=${iso}`);
-    if (stale()) return;
+    if (stale()) return LATE;
     const zones = data.zones;
     $("prices-about").textContent =
-      `${dollars(data.average)} per MWh on average, ${clock(zones[0].datetime, region.tz)}`;
+      `${dollars(data.average)} per MWh on average, ${when(zones[0].datetime, region.tz)}`;
     const why = iso === "ercot" ? "full power lines keep" : "full power lines or losses keep"; // Texas doesn't price losses
     $("prices-note").textContent = [
       `${zones[0].market.replace(/^\w/, (c) => c.toUpperCase())}. Where zones differ, ${why} cheap power from getting there.`,
@@ -761,7 +805,7 @@ function drawMix(box, data) {
   if (!sum) throw new Error("No generation data right now");
   const live = Date.now() - new Date(sum.datetime) < 3 * HOUR;
   $("mix-title").textContent = live ? "Running now" : "Newest generation";
-  $("mix-about").textContent = `${power(sum.total_mwh)}, ${age(sum.datetime)}. Source: ${sum.source}`;
+  $("mix-about").replaceChildren(`${power(sum.total_mwh)}, `, ago(sum.datetime), `. Source: ${sum.source}`);
   barList(
     box,
     made.map((r) => ({
@@ -780,15 +824,19 @@ function drawMix(box, data) {
 function drawHistory(chart, data, region) {
   if (!data.history.length) throw new Error(data.history_problem || "No hourly data");
   const hours = new Map();
+  const both = data.history.some((row) => row.fuel_code === "VER"), // Bonneville puts its solar farms with the wind
+    named = (fuel) => (both && fuel.name === "Wind" ? "Wind + Solar" : fuel.name);
   for (const row of data.history) {
     if (data.storage_codes.includes(row.fuel_code)) continue; // storage moves power, it doesn't make any
     const t = time(row),
-      name = fuelOf(row.fuel_code).name;
+      name = named(fuelOf(row.fuel_code));
     if (!hours.has(t)) hours.set(t, {});
     hours.get(t)[name] = (hours.get(t)[name] || 0) + row.mwh / 1000;
   }
   const rows = [...hours].sort((a, b) => a[0] - b[0]).map(([t, parts]) => ({ t, parts }));
-  const keys = FUELS.filter((fuel) => rows.some((row) => row.parts[fuel.name] > 0.0005));
+  const keys = FUELS.map((fuel) => ({ ...fuel, name: named(fuel) })).filter((fuel) =>
+    rows.some((row) => row.parts[fuel.name] > 0.0005),
+  );
   const top = Math.max(...rows.map((row) => Object.values(row.parts).reduce((a, b) => a + Math.max(0, b), 0)));
   const digits = top < 10 ? 2 : 1;
   $("history-about").textContent =
@@ -877,10 +925,14 @@ const loadQueue = () =>
       question = new URLSearchParams(Object.entries({ tech, iso }).filter(([, v]) => v));
     $("queue-csv").href = `/api/queue.csv?${question}`;
     const data = await get(`/api/queue?${question}`).catch((error) => {
-      if (!box.dataset.drawn) $("queue-total").textContent = "No project list yet";
+      if (!box.dataset.drawn) {
+        $("queue-total").textContent = "No project list yet";
+        for (const id of ["queue-count", "queue-tech-bars", "queue-iso-bars", "queue-largest-about"])
+          $(id).replaceChildren();
+      }
       throw error;
     });
-    if ($("queue-tech").value !== tech || $("queue-iso").value !== iso) return; // another choice in the meantime
+    if ($("queue-tech").value !== tech || $("queue-iso").value !== iso) return LATE; // another choice in the meantime
     const size = (mw) => gigawatts(mw, mw && mw < 9950 ? 1 : 0);
     $("queue-total").textContent = `${size(data.total_mw)} GW`;
     $("queue-count").textContent =
@@ -1061,7 +1113,21 @@ function keep(every, load) {
   panel();
   return panel;
 }
-const catchUp = () => document.hidden || kept.filter((panel) => panel.due <= Date.now()).forEach((panel) => panel());
+function catchUp() {
+  if (document.hidden) return;
+  countOn();
+  kept.filter((panel) => panel.due <= Date.now()).forEach((panel) => panel());
+}
+
+// A link to a section, such as #projects, or a reload there: what loads above it would push it away, so the page goes
+// back to it until the reader does something
+function stayAt(section) {
+  if (!section) return;
+  const watch = new ResizeObserver(() => section.scrollIntoView({ behavior: "instant" }));
+  watch.observe(document.querySelector("main"));
+  for (const name of ["wheel", "touchmove", "keydown", "pointerdown"])
+    addEventListener(name, () => watch.disconnect(), { once: true, passive: true });
+}
 
 async function start() {
   startAgent();
@@ -1074,14 +1140,19 @@ async function start() {
   }
   for (const [key, region] of Object.entries(regions))
     if (region.main && !["pjm", "bpa"].includes(key)) $("queue-iso").append(h("option", { value: key }, region.label));
+  if (!regions[focus]?.main) focus = remembered();
+  stayAt(document.getElementById(location.hash.slice(1)));
   keep(2 * 60_000, loadLive);
   keep(20 * 60_000, loadTotal);
   keep(20 * 60_000, loadHeat);
   keep(6 * HOUR, loadGas);
   keep(6 * HOUR, loadNews);
   const projects = keep(6 * HOUR, loadQueue);
-  $("queue-tech").addEventListener("change", projects);
-  $("queue-iso").addEventListener("change", projects);
+  for (const id of ["queue-tech", "queue-iso"])
+    $(id).addEventListener("change", () => {
+      forget("queue-largest"); // if the new choice fails, the numbers of the old one must not stay
+      projects();
+    });
   setInterval(catchUp, 5_000);
   document.addEventListener("visibilitychange", catchUp); // after a night asleep the numbers are old
 }
