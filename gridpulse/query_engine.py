@@ -251,8 +251,8 @@ def _send_back(text: str, results: list[str], unsourced: list[str]) -> str:
     else:
         problem = "These figures are not in any tool result, and don't follow from them: " + ", ".join(unsourced) + "."
     return (
-        f"[Automatic check, not the reader] {problem} If one is your own arithmetic, check it, keep it, and write the "
-        "calculation out, such as 18,334 + 19,052 + 19,355 = 56,741 MWh. Otherwise look it up, correct it or leave it "
-        "out. Change nothing else and don't make the answer longer than that needs. Then give the reader the whole "
-        "answer again, without mentioning this check."
+        f"[Automatic check, not the reader] {problem} If one is your own arithmetic, check it, keep it as round as it "
+        "was, and write the calculation out beside it once, such as 60,000 MWh × $22.15 = $1.3 million. Otherwise look "
+        "it up, correct it or leave it out. Change nothing else and don't make the answer longer than that needs. Then "
+        "give the reader the whole answer again, without mentioning this check."
     )

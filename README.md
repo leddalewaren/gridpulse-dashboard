@@ -67,7 +67,20 @@ EIA publishes the grid operators' own forecasts, but only until midnight. GridPu
 
 ## The agent
 
-It's a tool loop on the Claude API with eight tools: demand (hourly since 2019), demand forecast, wholesale prices, a profile of each state with its power bills, fuel mix, weather, a renewables summary, and the projects that wait for a connection or are being built. It can go around eight times at most, and if it isn't done by then it says so.
+It's a tool loop on the Claude API with eight tools:
+
+| Tool | What the agent can look up |
+|---|---|
+| Demand | the newest hour, whole days, and any day since 2019 beside today |
+| Demand forecast | the next 36 hours, with the error measured in the backtest |
+| Prices | by zone or hub, split into energy, congestion and losses |
+| Generation | by fuel, now and in the hours before, with batteries and imports |
+| State profile | power prices, bills and use, and the fuel mix since 2005 |
+| Weather | now, tonight and tomorrow in 42 cities, and warnings by county |
+| Renewable share | all regions side by side |
+| Projects | what waits for a connection, and what is planned or being built |
+
+It can go around eight times at most, and if it isn't done by then it says so.
 
 A tool that fails sends its error back as the result, so the model can try something else or say what's missing. The tools do the arithmetic, convert the times and say how old each reading is, because that's where the first version went wrong. It called day-old wind "current" and once slipped a decimal place.
 
