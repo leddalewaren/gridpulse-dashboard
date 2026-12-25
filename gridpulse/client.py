@@ -244,7 +244,8 @@ class GridPulse:
             return pd.concat(tables, ignore_index=True) if tables else pd.DataFrame(columns=prices.COLUMNS)
         if key not in MARKETS:
             raise BadQuestion(
-                f"There is no market price for {EVERYWHERE[key].name}. Markets with prices: {', '.join(MARKETS)}"
+                f"GridPulse has no price for {EVERYWHERE[key].name}, which is outside the seven markets: "
+                f"{', '.join(MARKETS)}"
             )
         if steps := self.missing_key(key):
             raise NeedsKey(REGIONS[key].label, steps)
@@ -295,6 +296,10 @@ class GridPulse:
     def alerts(self) -> pd.DataFrame:
         """Active weather warnings that matter to a grid, for each main region. Columns: iso, event, states"""
         return self.weather_service.alerts()
+
+    def alerts_in(self, state: str) -> pd.DataFrame:
+        """Every weather alert in one state, given as "ME", with its own areas and times. See NWSClient.in_state."""
+        return self.weather_service.in_state(state)
 
     def alerts_by_state(self) -> pd.DataFrame:
         """The same for every state. Columns: state, tz, event, why, areas, begins, until"""

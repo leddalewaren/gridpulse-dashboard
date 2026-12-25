@@ -9,7 +9,7 @@ import pandas as pd
 from .. import fuels
 from .._time import age_hours, age_text, clock, to_local, utc_now
 from ..regions import EVERYWHERE, MAIN, MARKETS, REGIONS, region_key
-from ._shared import AREAS, HOUR, LABEL, UTILITIES, hours_asked, kind_of, rounded, when_read
+from ._shared import AREAS, HOUR, LABEL, UTILITIES, as_table, hours_asked, kind_of, rounded, when_read
 
 if TYPE_CHECKING:
     from ..client import GridPulse
@@ -35,7 +35,8 @@ DEFINITIONS = [
                 },
                 "hours": {
                     "type": "integer",
-                    "description": "Hours of history to add (default 0, at most 48), with the energy of complete days. "
+                    "description": "Hours of history to add (default 0, at most 240), with the energy and shares of "
+                    "complete days. Beyond 48 only the days are listed, for questions such as 'the last week'. "
                     f"They end with the last full hour for {', '.join(_OWN_HOURS)}, and about a day ago for the "
                     "others. All of yesterday is in 48. ercot's begin with yesterday, and spp's can lack those since "
                     "5 AM.",
@@ -74,7 +75,7 @@ def _beside(sums) -> dict:
 
 
 def fuel_mix(gp: GridPulse, iso="all", hours=None) -> dict:
-    key, hours = region_key(iso), hours_asked(hours, 0, 48)
+    key, hours = region_key(iso), hours_asked(hours, 0, 240)
     df = gp.generation_now(key)
     if df.empty:
         return {"error": "No generation data is available right now"}
@@ -161,17 +162,34 @@ def _past_generation(gp: GridPulse, key: str, hours: int) -> dict:
         notes += f" {missing}EIA {_EIA_HAS[key]}."
     elif ends[-1] - ends[0] < (hours - 2) * HOUR and not source.startswith("EIA"):
         notes += f" The oldest is {clock(ends[0], tz)}, because {LABEL[key]} gives nothing before that."
+    result = {}
+    if hours <= 48:  # ten days hour by hour would bury the answer
+        result["hourly_history_mw"] = {
+            "columns": columns,
+            "rows": [[row.get(name) for name in columns] for row in hourly],
+        }
+    names = sorted(made["fuel"].unique())
+    result["daily_gwh"] = as_table(
+        [{"day": day, "hours": rows["datetime"].nunique(), **_energy(rows, names)} for day, rows in days.items()]
+    )
+    if len(days) > 1:
+        sums = _energy(pd.concat(days.values()), names)
+        result["these_days_together"] = {
+            "days": len(days),
+            "total_gwh": sums["total"],
+            "renewable_percent": sums["renewable_percent"],
+            "percent_by_fuel": {name: rounded(sums[name] / sums["total"] * 100, 1) for name in names},
+        }
+    return result | {"history_notes": notes}
+
+
+def _energy(rows: pd.DataFrame, names: list[str]) -> dict:
+    """GWh by fuel, and what share of all is renewable."""
+    gwh, renewable = rows.groupby("fuel")["mwh"].sum() / 1000, rows.loc[rows["is_renewable"], "mwh"].sum() / 1000
     return {
-        "hourly_history_mw": {"columns": columns, "rows": [[row.get(name) for name in columns] for row in hourly]},
-        "daily_gwh": [
-            {
-                "day": day,
-                "hours": rows["datetime"].nunique(),
-                **{fuel: rounded(mwh / 1000, 1) for fuel, mwh in rows.groupby("fuel")["mwh"].sum().items()},
-            }
-            for day, rows in days.items()
-        ],
-        "history_notes": notes,
+        "total": rounded(gwh.sum(), 1),
+        "renewable_percent": rounded(renewable / gwh.sum() * 100, 1),
+        **{name: rounded(gwh.get(name, 0), 1) for name in names},
     }
 
 

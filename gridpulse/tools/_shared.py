@@ -55,4 +55,4 @@ def as_table(rows: list[dict]) -> dict | list:
 
 def kind_of(key: str) -> str:
     """What a region is, so that nobody calls a utility or a federal agency an ISO."""
-    return "ISO market" if key in MARKETS else "federal agency, no market" if key == "bpa" else "utility, no market"
+    return "ISO market" if key in MARKETS else f"{'federal agency' if key == 'bpa' else 'utility'} outside the markets"

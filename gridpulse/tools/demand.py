@@ -135,7 +135,7 @@ def demand(gp: GridPulse, iso="all", hours=None, day=None, by_year=False) -> dic
             "lowest": point(demand.loc[demand["mw"].idxmin()]),
             "operator_forecast_was_off": _forecast_error(demand, expected),
         },
-        "days": _whole_days(history, region.tz),
+        "days": _whole_days(history, region.tz, expected),
     }
     if not result["covers"]:
         del result["covers"]
@@ -168,6 +168,9 @@ def demand(gp: GridPulse, iso="all", hours=None, day=None, by_year=False) -> dic
     return result
 
 
+_MISSES = ("average_miss_mw", "average_miss_percent_of_demand", "demand_was_above_it_by_mw_on_average")
+
+
 def _forecast_error(demand: pd.DataFrame, expected: dict) -> dict | None:
     """How far the operator's forecast was from demand, over the hours that have both."""
     both = demand[demand["datetime"].isin(list(expected))]
@@ -185,8 +188,11 @@ def _forecast_error(demand: pd.DataFrame, expected: dict) -> dict | None:
     }
 
 
-def _whole_days(history: pd.DataFrame, tz: str) -> list[dict]:
-    """Demand by local day, newest first. The oldest day is left out if the hours asked for only have its end."""
+def _whole_days(history: pd.DataFrame, tz: str, expected: dict | None = None) -> list[dict]:
+    """
+    Demand by local day, newest first, and how far off the operator's forecast was. The oldest day is left out if the
+    hours asked for only have its end.
+    """
     now = history["datetime"].iloc[-1]
     middle = history["datetime"] - pd.Timedelta(minutes=30)  # the hour that ends at midnight is still that day's
     local = pd.Series([to_local(moment, tz) for moment in middle], index=history.index)
@@ -195,6 +201,7 @@ def _whole_days(history: pd.DataFrame, tz: str) -> list[dict]:
     for _, hours in history.groupby(local.dt.date):
         top = hours.loc[hours["mw"].idxmax()]
         same = hours[at_this_hour[hours.index]]["mw"]
+        off = _forecast_error(hours, expected or {})
         days.append(
             {
                 "day": f"{local[hours.index[0]]:%a %b} {local[hours.index[0]].day}",
@@ -205,6 +212,8 @@ def _whole_days(history: pd.DataFrame, tz: str) -> list[dict]:
                 "highest_in_hour_ending": clock(top["datetime"], tz).split(" on ")[0],
                 "lowest_mw": rounded(hours["mw"].min()),
                 "at_the_newest_readings_hour_mw": rounded(same.iloc[0]) if len(same) else None,
+                # The agent once added up the 24 misses of a day by itself, and made a mistake
+                **({f"operator_forecast_{name}": off[name] for name in _MISSES} if off else {}),
             }
         )
     if len(days) > 1 and days[0]["hours"] < 23:

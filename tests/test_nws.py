@@ -63,6 +63,26 @@ def test_warnings_by_state(service):
     ]
 
 
+def test_one_state_has_every_kind_of_alert_each_with_its_own_times(web, clock_at):
+    clock_at("2026-12-25 13:30")
+    flood = warning("Flood Warning", ["MEC019", "NHC003"], "2026-12-26T07:00:00-05:00")
+    flood["properties"] |= {"areaDesc": "Penobscot, ME; Carroll, NH", "onset": "2026-12-26T01:00:00-05:00"}
+    storm = warning("High Wind Warning", ["MEZ029"], "2026-12-25T13:00:00-05:00")
+    more = warning("High Wind Warning", ["MEZ030"], "2026-12-25T13:00:00-05:00")
+    later = warning("High Wind Warning", ["MEZ015"], "2026-12-25T19:00:00-05:00")
+    surf = warning("High Surf Advisory", ["MEZ029"], "2026-12-25T19:00:00-05:00")
+    gone = warning("Flood Watch", ["MEC001"], "2026-12-25T19:00:00-05:00", "Cancel")
+    web.on("api.weather.gov", {"features": [surf, flood, storm, later, more, gone]})
+    df = NWSClient().in_state("ME")
+    assert web.requests[-1].url.params["area"] == "ME"
+    assert [(row.event, row.areas, f"{row.begins:%d %H:%M}", f"{row.until:%d %H:%M}") for row in df.itertuples()] == [
+        ("High Wind Warning", ["MEZ029", "MEZ030"], "25 13:30", "25 18:00"),  # one line, because the times are the same
+        ("High Wind Warning", ["MEZ015"], "25 13:30", "26 00:00"),
+        ("Flood Warning", ["Penobscot"], "26 06:00", "26 12:00"),
+        ("High Surf Advisory", ["MEZ029"], "25 13:30", "26 00:00"),
+    ]
+
+
 def test_the_areas_of_a_warning_have_their_names(service, web):
     def alert(codes, places):
         ends = {"ends": "2026-12-26T07:00:00-05:00", "expires": "2026-12-26T07:00:00-05:00"}

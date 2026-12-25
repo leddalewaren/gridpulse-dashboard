@@ -151,6 +151,12 @@ class Grid:
         df = pd.DataFrame(rows, columns=["part", "low_f", "high_f", "gust_mph"])
         return df.assign(city="Los Angeles")
 
+    def alerts_in(self, state):
+        rows = [("High Wind Warning", ["Knox", "Waldo"], T("2026-12-25 01:00"), T("2026-12-25 15:00"))]
+        rows.append(("Flood Watch", ["Penobscot"], T("2026-12-25 05:00"), T("2026-12-26 00:00")))
+        df = pd.DataFrame(rows, columns=["event", "areas", "begins", "until"]).assign(tz="America/New_York")
+        return df if state == "ME" else df.iloc[:0]
+
     def alerts_by_state(self):
         storm = {"tz": "America/New_York", "event": "Winter Storm Warning", "why": "snow", "areas": 26, "names": []}
         times = {"begins": T("2026-12-24 22:00"), "until": T("2026-12-25 15:00")}

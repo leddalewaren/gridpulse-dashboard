@@ -12,7 +12,7 @@ from ..nws import EVENTS, OFF_THE_MAINLAND
 from ..queue import state_code
 from ..regions import CITIES, City
 from ..states import STATE_NAMES
-from ._shared import LABEL, rounded
+from ._shared import LABEL, as_table, rounded
 
 if TYPE_CHECKING:
     from ..client import GridPulse
@@ -25,8 +25,8 @@ DEFINITIONS = [
             f"Weather in {sum(map(len, CITIES.values()))} large cities ({_CITIES}): temperature, feels-like, wind, sky "
             "and sunlight in W/m² now, and the lowest and highest temperature and strongest gust of today, tonight and "
             "tomorrow. Also the National Weather Service's warnings for each state of the Lower 48: storms, tornadoes, "
-            "hurricanes, wind, snow, ice, cold, freezes, heat and fire weather. No floods, and no Alaska or Hawaii. "
-            "With 'state', only that state, with the name of every area that has a warning. Use it for a town."
+            "hurricanes, wind, snow, ice, cold, freezes, heat and fire weather. With 'state', only that state, but "
+            "every alert there with its places and times, also floods and advisories. Use it when someone names a town."
         ),
         "input_schema": {
             "type": "object",
@@ -53,14 +53,31 @@ def _city_weather(key: str, city: City, now: dict | None, ahead: dict) -> dict:
     return {"city": f"{city.name}, {city.state}", "region": region, **(reading or {}), **ahead}
 
 
-def _warnings(table: pd.DataFrame, state: str | None = None) -> dict:
-    """The warnings by kind, each state with its own times. What is covered is said, or "none" would mean too much."""
-    table = table[table["state"] == state if state else ~table["state"].isin(OFF_THE_MAINLAND)]
+def _alerts_in(table: pd.DataFrame, state: str) -> dict:
+    """Everything for one state. Each line has its own places and times, because a town is only in some of them."""
+    lines = [
+        {
+            "alert": row.event,
+            "in": ", ".join(row.areas),
+            "from": clock(row.begins, row.tz) if row.begins > utc_now() else "now",
+            "until": clock(row.until, row.tz),
+        }
+        for row in table.itertuples()
+    ]
+    return {
+        "weather_warnings": as_table(lines) or f"None in {STATE_NAMES[state]} right now",
+        "warnings_cover": f"Everything the National Weather Service has in force or coming for {STATE_NAMES[state]}, "
+        "also floods, coasts and advisories. A warning means expected or happening, a watch possible. Places are "
+        "counties or forecast zones.",
+    }
 
-    def in_force(
-        row,
-    ) -> str:  # "2 areas (Coastal Hancock, Knox), from 9:00 PM EST on Dec 25 until 7:00 AM EST on Dec 26"
-        names = f" ({', '.join(row.names)})" if row.names and (state or row.areas <= 3) else ""
+
+def _warnings(table: pd.DataFrame) -> dict:
+    """The warnings by kind, each state with its own times. What is covered is said, or "none" would mean too much."""
+    table = table[~table["state"].isin(OFF_THE_MAINLAND)]
+
+    def in_force(row) -> str:  # "2 areas (Knox, Waldo), from 9:00 PM EST on Dec 25 until 7:00 AM EST on Dec 26"
+        names = f" ({', '.join(row.names)})" if row.names and row.areas <= 3 else ""
         begins = f", from {clock(row.begins, row.tz)}" if row.begins > utc_now() else ""
         return f"{row.areas} area{'s' if row.areas > 1 else ''}{names}{begins} until {clock(row.until, row.tz)}"
 
@@ -74,12 +91,10 @@ def _warnings(table: pd.DataFrame, state: str | None = None) -> dict:
             }
             for event, rows in table.groupby("event", sort=False)
         ],
-        "warnings_cover": (STATE_NAMES[state] if state else "The Lower 48 states")
-        + f" and these kinds: {kinds}. "
-        + ("" if state else "A state that isn't listed has none of them. Ask with a state for the names of its areas. ")
-        + "A warning means expected or happening, a watch possible. An area is a county or a forecast zone, and the "
-        "times are those of the first and the last one. Floods and advisories are not in here"
-        + ("." if state else ", nor are Alaska and Hawaii."),
+        "warnings_cover": f"The Lower 48 states and these kinds: {kinds}. A state that isn't listed has none of them. "
+        "A warning means expected or happening, a watch possible. An area is a county or a forecast zone, and the "
+        "times are those of the first and the last one. Floods, advisories, Alaska and Hawaii are not in here. Ask "
+        "with a state for all of its alerts, place by place.",
     }
 
 
@@ -88,7 +103,7 @@ def weather(gp: GridPulse, state=None) -> dict:
     jobs = {
         "now": lambda: gp.market.weather(every_city=True),
         "ahead": gp.market.weather_forecast,
-        "warnings": gp.alerts_by_state,
+        "warnings": (lambda: gp.alerts_in(state)) if state else gp.alerts_by_state,
     }
     found, errors = together(jobs)
     why = {name: str(e) if isinstance(e, RuntimeError) else "a fault in GridPulse" for name, e in errors.items()}
@@ -122,10 +137,11 @@ def weather(gp: GridPulse, state=None) -> dict:
         else f"Missing: {why.get('ahead', 'Open-Meteo sent none')}"
     )
     known = "warnings" in found
+    warnings = known and (_alerts_in(found["warnings"], state) if state else _warnings(found["warnings"]))
     return {
         **result,
         "cities": cities,
-        **(_warnings(found["warnings"], state) if known else {"weather_warnings": f"Unknown: {why['warnings']}"}),
+        **(warnings if known else {"weather_warnings": f"Unknown: {why['warnings']}"}),
         "notes": "Sunlight is 0 at night. A city that isn't in its region's demand has a utility with a grid area of "
         "its own. Sources: Open-Meteo, which has the forecast from the Weather Service's blend of models, and the "
         "National Weather Service for the warnings. The forecast of a local office can differ by a few degrees.",

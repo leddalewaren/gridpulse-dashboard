@@ -1,7 +1,8 @@
 """Bonneville Power Administration (Pacific Northwest): 5-minute demand and generation. No key needed.
 
 File: https://transmission.bpa.gov/business/operations/Wind/baltwg3.txt (Pacific time, last 7 days).
-Bonneville is a federal power seller and has no market, so there are no prices.
+Bonneville is a federal power seller without a market of its own. It takes part in California's Western Energy
+Imbalance Market, whose prices are not in GridPulse.
 """
 
 from __future__ import annotations

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+
 import pandas as pd
 
 from ._cache import Cache
@@ -60,7 +62,17 @@ _CLOCKS = {
 }
 _TZ = {state: tz for tz, states in _CLOCKS.items() for state in states.split()}
 
+_state_cache = Cache(ttl=300, keep=3600)
 _cache = Cache(ttl=300, keep=3600)  # an older list would miss the newest storms, and "none" would be a guess
+
+
+def _tz(state: str) -> str:
+    return _TZ.get(state, "America/New_York")
+
+
+def _gravity(event: str) -> tuple[int, str]:
+    """Warnings before watches, then advisories and statements."""
+    return next((n for n, word in enumerate(("Warning", "Watch", "Advisory")) if event.endswith(word)), 3), event
 
 
 def _utc(text: str) -> pd.Timestamp:
@@ -85,33 +97,43 @@ class NWSClient(Source):
         rows = [row for row in rows if row["until"] > utc_now()]  # an old copy can hold some that have ended
         return pd.DataFrame(rows, columns=["state", "tz", "event", "why", "areas", "names", "begins", "until"])
 
+    def in_state(self, state: str) -> pd.DataFrame:
+        """
+        All that is in force or coming in one state, floods, coasts and advisories included, the gravest kinds first.
+        For someone who names a place, because every line has its own areas and times.
+
+        Columns: event, areas (the names of counties or forecast zones), tz, begins, until (UTC)
+        """
+        rows = _state_cache.get(state, readable(self.name, lambda: [self._in_state(state)]))[0]
+        rows = [row for row in rows if row["until"] > utc_now()]
+        return pd.DataFrame(rows, columns=["event", "areas", "tz", "begins", "until"])
+
+    def _in_state(self, state: str) -> list[dict]:
+        found: dict[tuple, set[str]] = {}
+        for event, begins, until, areas in self._messages(area=state):
+            names = {(name or code).removesuffix(f", {state}") for code, name in areas.items() if code[:2] == state}
+            found.setdefault((event, begins, until), set()).update(names)
+        kinds = [*EVENTS, *sorted({event for event, _, _ in found} - set(EVENTS), key=_gravity)]
+        rows = [
+            {"event": event, "areas": sorted(names), "tz": _tz(state), "begins": begins, "until": until}
+            for (event, begins, until), names in found.items()
+            if names
+        ]
+        return sorted(rows, key=lambda row: (kinds.index(row["event"]), row["until"], row["areas"]))
+
     def _active(self) -> list[dict]:
-        answer = self._http.get(URL, params={"status": "actual", "event": ",".join(EVENTS)})
-        now = pd.Timestamp(utc_now())
         found: dict[tuple[str, str], tuple[dict, list, list]] = {}  # (event, state) -> areas, beginnings and ends
-        for feature in answer.json()["features"]:
-            alert = feature.get("properties") or {}
-            ends = [_utc(alert[name]) for name in ("ends", "expires") if alert.get(name)]
-            # A watch that was replaced by a warning or called off stays on the service's list until the end it once
-            # had. What gives it away is that its message has expired
-            over = min(ends, default=now) <= now
-            if alert.get("event") not in EVENTS or alert.get("messageType") == "Cancel" or over:
-                continue
-            begins = _utc(alert["onset"]) if alert.get("onset") else now
-            codes = (alert.get("geocode") or {}).get("UGC") or []  # "OHC049": state, kind, number
-            names = (alert.get("areaDesc") or "").split("; ")  # in the same order, when there are as many
-            if len(names) != len(codes):
-                names = [None] * len(codes)
-            for area, name in zip(codes, names, strict=True):
-                if area[:2] in STATE_NAMES:  # "GMZ033" is the sea off Florida
-                    areas, beginnings, endings = found.setdefault((alert["event"], area[:2]), ({}, [], []))
+        for event, begins, until, codes in self._messages(event=",".join(EVENTS)):
+            for area, name in codes.items():
+                if event in EVENTS and area[:2] in STATE_NAMES:  # "GMZ033" is the sea off Florida
+                    areas, beginnings, endings = found.setdefault((event, area[:2]), ({}, [], []))
                     areas[area] = name
                     beginnings.append(begins)
-                    endings.append(ends[0])
+                    endings.append(until)
         rows = [
             {
                 "state": state,
-                "tz": _TZ.get(state, "America/New_York"),
+                "tz": _tz(state),
                 "event": event,
                 "why": EVENTS[event],
                 "areas": len(areas),
@@ -122,6 +144,25 @@ class NWSClient(Source):
             for (event, state), (areas, beginnings, endings) in found.items()
         ]
         return sorted(rows, key=lambda row: (list(EVENTS).index(row["event"]), -row["areas"]))
+
+    def _messages(self, **asked) -> Iterator[tuple[str, pd.Timestamp, pd.Timestamp, dict[str, str | None]]]:
+        """Kind, beginning, end and areas, as code and name, of every message that is in force or coming."""
+        answer = self._http.get(URL, params={"status": "actual", **asked})
+        now = pd.Timestamp(utc_now())
+        for feature in answer.json()["features"]:
+            alert = feature.get("properties") or {}
+            ends = [_utc(alert[name]) for name in ("ends", "expires") if alert.get(name)]
+            # A watch that was replaced by a warning or called off stays on the service's list until the end it once
+            # had. What gives it away is that its message has expired
+            over = min(ends, default=now) <= now
+            if alert.get("messageType") == "Cancel" or over or not alert.get("event"):
+                continue
+            codes = (alert.get("geocode") or {}).get("UGC") or []  # "OHC049": state, kind, number
+            names = (alert.get("areaDesc") or "").split("; ")  # in the same order, when there are as many
+            if len(names) != len(codes):
+                names = [None] * len(codes)
+            begins = _utc(alert["onset"]) if alert.get("onset") else now
+            yield alert["event"], begins, ends[0], dict(zip(codes, names, strict=True))
 
     def alerts(self) -> pd.DataFrame:
         """

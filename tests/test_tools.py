@@ -215,6 +215,14 @@ def test_many_hours_are_summed_up_by_day(use):
     assert wednesday["at_the_newest_readings_hour_mw"] == 94760 - 100 * 24
 
 
+def test_each_day_says_how_far_off_the_operator_was(use):
+    """The agent added up the 24 misses of a day by itself, and was wrong by 143 MW."""
+    wednesday = use("get_demand", Long(), iso="pjm", hours=3)["days"][1]
+    misses = [94760 - 100 * hours_ago - 93600 for hours_ago in range(20, 44)]
+    assert wednesday["operator_forecast_average_miss_mw"] == round(sum(map(abs, misses)) / 24)
+    assert wednesday["operator_forecast_demand_was_above_it_by_mw_on_average"] == round(sum(misses) / 24)
+
+
 def test_the_days_are_there_for_a_short_question_too(use):
     r = use("get_demand", Long(), iso="pjm", hours=3)
     assert len(r["hourly"]) == 3 and r["days"][1]["hours"] == 24
@@ -390,9 +398,26 @@ def test_the_energy_of_a_whole_day_is_added_up(use, monkeypatch):
     ends = pd.date_range("2026-12-23 07:00", "2026-12-24 12:00", freq="h")  # 11 PM on Dec 22 to 4 AM on Dec 24
     past = pd.concat([generation("caiso", t, "CAISO, hourly averages", SUN=500, NG=9000, BAT=-50) for t in ends])
     monkeypatch.setattr(Grid, "fuel_mix", lambda self, iso, hours: past)
-    assert use("get_fuel_mix", iso="caiso", hours=48)["daily_gwh"] == [
-        {"day": "Wed Dec 23", "hours": 24, "Natural Gas": 216.0, "Solar": 12.0}
+    result = use("get_fuel_mix", iso="caiso", hours=48)
+    assert listed(result["daily_gwh"]) == [
+        {"day": "Wed Dec 23", "hours": 24, "total": 228, "renewable_percent": 5.3, "Natural Gas": 216, "Solar": 12}
     ]
+    assert "hourly_history_mw" in result and "these_days_together" not in result
+
+
+def test_a_week_of_generation_comes_day_by_day(use, monkeypatch):
+    """What was wind's share in the last seven days? There were two days at most."""
+    ends = pd.date_range("2026-12-21 09:00", "2026-12-24 08:00", freq="h")  # three days in California
+    parts = [generation("caiso", t, "CAISO, hourly averages", WND=100 * (t.day - 20), NG=300) for t in ends]
+    monkeypatch.setattr(Grid, "fuel_mix", lambda self, iso, hours: pd.concat(parts))
+    result = use("get_fuel_mix", iso="caiso", hours=168)
+    assert "hourly_history_mw" not in result and [row["day"] for row in listed(result["daily_gwh"])] == [
+        "Mon Dec 21",
+        "Tue Dec 22",
+        "Wed Dec 23",
+    ]
+    week = result["these_days_together"]
+    assert (week["days"], week["total_gwh"], week["percent_by_fuel"]["Wind"]) == (3, 38.7, 44.2)
 
 
 def test_the_renewable_share_of_an_earlier_hour_is_worked_out_too(use, monkeypatch):
@@ -572,7 +597,10 @@ def test_a_region_says_what_it_is(use):
     result = use("get_renewable_summary")
     rows = result["regions_now"] + result["regions_with_old_readings_only"]
     assert {r["region"]: r["kind"] for r in rows} == {"CAISO": "ISO market", "PJM": "ISO market"}
-    assert [kind_of(key) for key in ("bpa", "tva")] == ["federal agency, no market", "utility, no market"]
+    assert [kind_of(key) for key in ("bpa", "tva")] == [
+        "federal agency outside the markets",
+        "utility outside the markets",
+    ]
     assert result["highest"] == result["highest_of_the_seven_markets"]
     assert list(result["co2_lbs_per_mwh_now_lowest_first"]) == ["CAISO"]  # PJM's reading is from yesterday
 
@@ -642,13 +670,12 @@ def test_what_was_settled_for_today_and_tomorrow(use):
     assert today["cheapest_hour"] == {"hour_ending": "1:00 AM EST", "price": 21}
     assert today["most_expensive_hour"] == {"hour_ending": "12:00 AM EST", "price": 44}
     assert today["average_price_by_zone"] == {"New York City": 42.5, "West": 22.5}
-    assert today["prices_in_the_coming_hours"] == {
-        "columns": ["hour_ending", "average", "New York City", "West"],
-        "rows": [["10:00 PM EST", 42, 52, 32], ["11:00 PM EST", 43, 53, 33], ["12:00 AM EST", 44, 54, 34]],
-    }
+    by_hour = today["prices_by_hour"]  # also the hours that are over, for "the average of the day so far"
+    assert by_hour["columns"] == ["hour_ending", "average", "New York City", "West"] and len(by_hour["rows"]) == 24
+    assert by_hour["rows"][0] == ["1:00 AM EST", 21, 31, 11] and by_hour["rows"][-1] == ["12:00 AM EST", 44, 54, 34]
     assert (tomorrow["day"], tomorrow["average_price"]) == ("Fri Dec 25", 27.5)
-    assert len(tomorrow["prices_in_the_coming_hours"]["rows"]) == 24
-    assert tomorrow["prices_in_the_coming_hours"]["rows"][17] == ["6:00 PM EST", 33, 43, 23]
+    assert len(tomorrow["prices_by_hour"]["rows"]) == 24
+    assert tomorrow["prices_by_hour"]["rows"][17] == ["6:00 PM EST", 33, 43, 23]
 
 
 def test_the_newest_price_stands_beside_the_one_settled_for_its_hour(use):
@@ -687,7 +714,7 @@ def test_one_place_can_be_asked_for_by_name(use):
     """New York City is one of eleven zones, and without its name only the extremes are listed by hour."""
     r = use("get_day_ahead_prices", iso="nyiso", zone="new york")
     assert r["zone"] == "New York City" and r["today"]["average_price"] == 42.5
-    assert r["today"]["prices_in_the_coming_hours"]["columns"] == ["hour_ending", "New York City"]
+    assert r["today"]["prices_by_hour"]["columns"] == ["hour_ending", "New York City"]
     assert r["newest_real_time_price"]["real_time_is_higher_by_usd"] == round(28.15 - 51, 2)
     error = use("get_day_ahead_prices", iso="nyiso", zone="Zone J")["error"]
     assert error == "Choose one of these zones: New York City, West"
@@ -712,16 +739,16 @@ def test_many_zones_are_summed_up_and_the_result_stays_short(use, clock_at, monk
     clock_at("2026-12-24 14:35")  # when New York's prices come out and the list of the coming hours is longest
     monkeypatch.setattr(Auctions, "zones", list(ZONES.values()))
     r = use("get_day_ahead_prices", Auctions(), iso="nyiso")
-    table = r["today"]["prices_in_the_coming_hours"]
+    table = r["today"]["prices_by_hour"]
     assert table["columns"] == ["hour_ending", "average", "highest", "highest_zone", "lowest", "lowest_zone"]
-    assert table["rows"][0] == ["10:00 AM EST", 24.01, 29.01, "Long Island", 19.01, "West (Buffalo)"]
-    assert len(r["today"]["average_price_by_zone"]) == 11 and len(json.dumps(r)) < 5000
+    assert table["rows"][9] == ["10:00 AM EST", 24.01, 29.01, "Long Island", 19.01, "West (Buffalo)"]
+    assert len(r["today"]["average_price_by_zone"]) == 11 and len(json.dumps(r)) < 6000
 
 
 def test_the_rocky_mountains_have_their_own_column_and_no_say_in_the_average(use, monkeypatch):
     monkeypatch.setattr(Auctions, "zones", ["North Hub", "South Hub", prices.SPP_WEST])
     r = use("get_day_ahead_prices", Auctions(), iso="spp")
-    table = r["tomorrow"]["prices_in_the_coming_hours"]
+    table = r["tomorrow"]["prices_by_hour"]
     assert dict(zip(table["columns"], table["rows"][0], strict=True)) == {
         "hour_ending": "1:00 AM CST",
         "average": 10.51,
@@ -744,7 +771,7 @@ def test_the_midwest_says_when_its_day_begins(use, monkeypatch):
 def test_the_hour_that_comes_twice_has_two_names(use, clock_at, monkeypatch):
     clock_at("2026-11-01 04:30")  # 12:30 AM in New York, on the night when the clocks go back
     monkeypatch.setattr(Auctions, "zones", ["New York City", "West"])
-    rows = use("get_day_ahead_prices", Auctions(), iso="nyiso")["today"]["prices_in_the_coming_hours"]["rows"]
+    rows = use("get_day_ahead_prices", Auctions(), iso="nyiso")["today"]["prices_by_hour"]["rows"]
     assert [row[0] for row in rows[:3]] == ["1:00 AM EDT", "1:00 AM EST", "2:00 AM EST"] and len(rows) == 25
 
 
@@ -753,7 +780,7 @@ def test_the_markets_side_by_side_and_the_ones_that_are_missing(use):
     texas, new_york = r["markets"]
     assert new_york["market"] == "NYISO" and new_york["tomorrow"]["average_price"] == 27.5
     assert texas["place"] == "Texas" and "between 12:30 and 1:00 PM" in texas["tomorrow"]
-    assert "prices_in_the_coming_hours" not in new_york["today"]
+    assert "prices_by_hour" not in new_york["today"]
     assert "wants an account" in r["missing"] and "No answer from CAISO, MISO, ISO-NE, SPP right now" in r["missing"]
 
 
@@ -822,18 +849,21 @@ def test_each_state_has_its_own_warning(use, monkeypatch):
     }
 
 
-def test_the_warnings_of_one_state_come_with_every_place(use, monkeypatch):
-    """Someone in Bangor had no power, and the agent couldn't tell whether the wind warning in Maine was for Bangor."""
-    names = ["Penobscot", "Hancock", "Knox", "Waldo", "Lincoln"]
-    maine = {**Grid().alerts_by_state().iloc[0].to_dict(), "state": "ME", "areas": 5, "names": names}
-    table = pd.concat([Grid().alerts_by_state(), pd.DataFrame([maine])], ignore_index=True)
-    monkeypatch.setattr(Grid, "alerts_by_state", lambda self: table)
+def test_the_alerts_of_one_state_come_with_their_places_and_times(use):
+    """Someone in Bangor asked about their flood, and the agent only knew of the wind in the next county."""
     result = use("get_weather", state="Maine")
-    (warning,) = result["weather_warnings"]
-    assert warning["only_in"] == {"Maine": f"5 areas ({', '.join(names)}) until 10:00 AM EST on Dec 25"}
-    assert result["warnings_cover"].startswith("Maine and these kinds: ") and "None of GridPulse" in result["cities"]
+    assert listed(result["weather_warnings"]) == [
+        {"alert": "High Wind Warning", "in": "Knox, Waldo", "from": "now", "until": "10:00 AM EST on Dec 25"},
+        {
+            "alert": "Flood Watch",
+            "in": "Penobscot",
+            "from": "12:00 AM EST on Dec 25",
+            "until": "7:00 PM EST on Dec 25",
+        },
+    ]
+    assert "also floods" in result["warnings_cover"] and "None of GridPulse" in result["cities"]
+    assert use("get_weather", state="Iowa")["weather_warnings"] == "None in Iowa right now"
     everywhere = use("get_weather")
-    assert everywhere["weather_warnings"][0]["only_in"]["Maine"].startswith("5 areas until")  # 26 names would be long
     assert "warmest" in everywhere and "Ask with a state" in everywhere["warnings_cover"]
 
 
@@ -850,7 +880,7 @@ def test_no_warnings_says_which_ones_were_looked_for(use, monkeypatch):
     result = use("get_weather")
     assert result["weather_warnings"] == []
     assert all(event.rsplit(" ", 1)[0].lower() in result["warnings_cover"] for event in EVENTS)
-    assert "Floods and advisories are not in here, nor are Alaska and Hawaii." in result["warnings_cover"]
+    assert "Floods, advisories, Alaska and Hawaii are not in here" in result["warnings_cover"]
 
 
 @pytest.mark.parametrize(

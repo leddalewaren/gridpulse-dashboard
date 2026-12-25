@@ -687,7 +687,7 @@ function loadFocus() {
         h(
           "p",
           { class: "empty" },
-          `${region.label} is a federal power seller. It has no market, so there is no price to show.`,
+          `${region.label} is a federal power seller without a market of its own, so there is no price to show.`,
         ),
       );
       return;

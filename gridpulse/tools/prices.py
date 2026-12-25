@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 import pandas as pd
 
 from .. import day_ahead
-from .._time import age_hours, clock, utc_now
+from .._time import age_hours, clock
 from ..prices import NOTES, comparable
 from ..regions import EVERYWHERE, MARKETS, REGIONS, BadQuestion, region_key
 from ._shared import rounded, when_read
@@ -23,7 +23,8 @@ DEFINITIONS = [
             "The newest wholesale electricity prices in $/MWh by zone or hub, with the average, the highest and the "
             "lowest, and for a single market the parts for energy, congestion and losses where it publishes them. "
             "Real-time prices for nyiso, caiso, ercot, miso and spp. PJM and New England need a key that may not be "
-            "set. BPA has no market price. The newest reading only, without a history. For the hours ahead use "
+            "set. BPA is in none of these markets. It has a price in California's Western Energy Imbalance Market, but "
+            "GridPulse doesn't have it. The newest reading only, without a history. For the hours ahead use "
             "get_day_ahead_prices. Also has the newest daily price of natural gas at Henry Hub, a few days old, "
             "because gas plants often set the power price."
         ),
@@ -43,8 +44,8 @@ DEFINITIONS = [
         "description": (
             "What each market settled in advance for every hour of today and, once it is out, of tomorrow, in $/MWh. "
             "The right tool for 'will prices go up tonight?' and 'what does power cost tomorrow evening?'. For one "
-            "market: the average of each day and of each zone, the most expensive and the cheapest hour, the coming "
-            "hours one by one, and the newest real-time price beside the one that was settled for the same hour. For "
+            "market: the average of each day and of each zone, the most expensive and the cheapest hour, every "
+            "hour one by one, and the newest real-time price beside the one that was settled for the same hour. For "
             "'all': the days of the markets side by side. It has caiso, ercot, miso, nyiso, isone and spp, but not "
             "pjm. PJM's own page dataviewer.pjm.com shows them to anyone, but only for its whole area, its Western "
             "Hub, Chicago and Dominion. Tomorrow's prices come out between about 9:30 AM Eastern (nyiso) and 1 PM "
@@ -251,7 +252,7 @@ def _settled_day(df: pd.DataFrame, key: str, day: dt.date, by_hour: bool) -> dic
 
 
 def _zones_and_hours(rows: pd.DataFrame, average: pd.Series, tz: str) -> dict:
-    """One day by zone, and hour by hour as far as the hours aren't over."""
+    """One day by zone, and hour by hour. The hours that are over count too, as in "the average from 7 AM to 10 PM"."""
     zones = rows.groupby("zone")["lmp"].mean().sort_values(ascending=False).round(2)
     table = rows.pivot(index="datetime", columns="zone", values="lmp")[list(zones.index)]
     if len(zones) > 8:  # eleven or more prices for every hour would bury the answer
@@ -265,12 +266,11 @@ def _zones_and_hours(rows: pd.DataFrame, average: pd.Series, tz: str) -> dict:
         )
     if len(zones) > 1:
         table.insert(0, "average", average)
-    coming = table[table.index > utc_now()]
     return {
         **({"average_price_by_zone": zones.to_dict()} if len(zones) > 1 else {}),
-        "prices_in_the_coming_hours": {
+        "prices_by_hour": {
             "columns": ["hour_ending", *table],
-            "rows": [[_hour(when, tz), *prices] for when, *prices in coming.itertuples(name=None)],
+            "rows": [[_hour(when, tz), *prices] for when, *prices in table.itertuples(name=None)],
         },
     }
 

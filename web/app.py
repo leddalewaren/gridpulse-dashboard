@@ -199,7 +199,7 @@ def create_app(
                     # Why a price is missing: no market, no key, or no answer
                     "price_note": None
                     if len(zones)
-                    else "No market"
+                    else "No own market"
                     if key not in MARKETS
                     else "Needs a free key"
                     if gp.missing_key(key)

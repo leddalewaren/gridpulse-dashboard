@@ -52,7 +52,7 @@ REGIONS: dict[str, Region] = {r.key: r for r in (
     Region("isone", "ISNE", "ISO-NE", "ISO New England", _EAST, 25_898, "2025-06-24"),
     Region("spp", "SWPP", "SPP", "Southwest Power Pool", _CENTRAL, 57_964, "2026-07-27"),
     Region("bpa", "BPAT", "BPA", "Bonneville Power (Northwest)", _PACIFIC, 11_537, "2025-02-12"),
-    # Utilities outside the markets. EIA has their demand and generation, and they have no market price.
+    # Utilities outside the markets. EIA has their demand and generation, and GridPulse has no price for them.
     Region("soco", "SOCO", "Southern", "Southern Company (AL, GA, MS)", _CENTRAL, 48_073, "2022-06-15"),
     Region("tva", "TVA", "TVA", "Tennessee Valley Authority", _CENTRAL, 35_086, "2025-01-22"),
     Region("duk", "DUK", "Duke", "Duke Energy Carolinas", _EAST, 22_348, "2026-08-17"),
