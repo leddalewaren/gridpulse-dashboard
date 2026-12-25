@@ -318,6 +318,8 @@ def test_every_market_settles_24_hours_in_the_shape_of_the_newest_prices(settled
         ("miso", "Minnesota Hub", "2026-12-25 13:00", 17.54),
         # The layer "Hubs" of the operator's price map, with this time in GMT
         ("spp", "South Hub", "2026-12-26 05:00", -1.13),
+        # At 4:22 AM Pacific the price map showed "hour 5", and what the operator's files have for this time
+        ("caiso", "NP15 (Northern California)", "2026-12-25 13:00", 42.57),
     ],
 )
 def test_a_settled_price_belongs_to_the_hour_that_ends_then(settled, iso, zone, hour_ending, price):
@@ -345,7 +347,7 @@ def test_a_settled_price_is_the_sum_of_its_parts(settled, iso):
     [
         ("nyiso 2026-11-01", 25, "05:00", [35.17, 33.59, 32.90, 31.06]),  # 00:00, 01:00, 01:00 and 02:00 in the file
         ("ercot 2024-11-03", 25, "06:00", [14.42, 11.60, 14.11, 9.54]),  # 1, 2, 2* and 3
-        ("isone 2026-11-01", 25, "05:00", [38.99, 35.56, 37.99, 37.57]),  # 01, 02, 02X and 03
+        ("isone 2026-11-01", 25, "05:00", [38.99, 35.56, 37.99, 37.57]),  # 01, 02, 02X and 03, as in its yearbook
         ("caiso 2026-11-01", 25, "08:00", [49.47, 49.64, 50.20, 48.42]),  # 1, 2, 25 and 3
         ("spp 2026-11-01", 25, "06:00", [22.21, 21.70, 22.93, 23.52]),
         ("miso 2026-11-01", 24, "06:00", [28.77, 27.89, 27.47, 27.22]),  # the Midwest's market keeps its clock

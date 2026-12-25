@@ -661,6 +661,13 @@ def test_the_midwest_says_when_its_day_begins(use, monkeypatch):
     assert "11 PM Central time in winter" in r["notes"]
 
 
+def test_the_hour_that_comes_twice_has_two_names(use, clock_at, monkeypatch):
+    clock_at("2026-11-01 04:30")  # 12:30 AM in New York, on the night when the clocks go back
+    monkeypatch.setattr(Auctions, "zones", ["New York City", "West"])
+    rows = use("get_day_ahead_prices", Auctions(), iso="nyiso")["today"]["prices_in_the_coming_hours"]["rows"]
+    assert [row[0] for row in rows[:3]] == ["1:00 AM EDT", "1:00 AM EST", "2:00 AM EST"] and len(rows) == 25
+
+
 def test_the_markets_side_by_side_and_the_ones_that_are_missing(use):
     r = use("get_day_ahead_prices")
     texas, new_york = r["markets"]
