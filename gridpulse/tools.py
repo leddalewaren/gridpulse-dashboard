@@ -219,6 +219,7 @@ _SOURCE = {
 
 
 # What each main region is, for readers who don't know its name, and which places people wrongly look for in it
+# California's share and the Northwest's come from a year of EIA's demand by grid operator, and Texas's from ERCOT
 _COVERS = {
     "caiso": "about 80% of California's demand. Los Angeles and Sacramento run their own grids and are not in it",
     "ercot": "about 90% of Texas's demand. El Paso and parts of the Panhandle and East Texas are on other grids",
@@ -227,8 +228,8 @@ _COVERS = {
     "nyiso": "New York State",
     "isone": "the six New England states",
     "spp": "the Great Plains, from North Dakota to Oklahoma",
-    "bpa": "what the federal power agency's grid serves in the Northwest, not the whole Northwest. The utilities of "
-    "Seattle, Tacoma, Portland and Spokane report on their own and are not in it",
+    "bpa": "a little more than a third of the Northwest's demand, on the federal power agency's own grid. The "
+    "utilities of Seattle, Tacoma, Portland and Spokane report on their own and are not in it",
 }
 _RECORD = "the highest hour at EIA since July 2015. The operator's own all-time peak can be higher or older"
 
