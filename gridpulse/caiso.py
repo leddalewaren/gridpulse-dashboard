@@ -1,6 +1,7 @@
-"""California ISO: 5-minute prices at the three trading hubs, 5-minute generation and demand. No key needed.
+"""California ISO: 5-minute and day-ahead prices at the three trading hubs, 5-minute generation and demand. No key
+needed.
 
-Prices:                https://oasis.caiso.com (report PRC_INTVL_LMP, market RTM)
+Prices:                https://oasis.caiso.com (reports PRC_INTVL_LMP for market RTM and PRC_LMP for market DAM)
 Generation and demand: the files behind https://www.caiso.com/todays-outlook, for now and for each day since 2018
 """
 
@@ -9,12 +10,14 @@ from __future__ import annotations
 import datetime as dt
 import io
 import logging
+import threading
+import time
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
 
 import pandas as pd
 
-from . import fuels, prices
+from . import day_ahead, fuels, prices
 from ._cache import Cache
 from ._http import Source, SourceError, readable
 from ._time import to_local, to_utc, utc_now
@@ -57,39 +60,59 @@ log = logging.getLogger("gridpulse")
 
 class CAISOClient(Source):
     name = "CAISO"
+    _turn, _free_at = threading.Lock(), 0.0  # for `_oasis`
 
     def prices(self) -> pd.DataFrame:
         return _prices_cache.get("rt", readable(self.name, self._prices))
 
     def _prices(self) -> pd.DataFrame:
+        now = utc_now()
+        df = self._oasis("PRC_INTVL_LMP", "RTM", 3, now - dt.timedelta(hours=1), now + dt.timedelta(minutes=10))
+        # Prices come out a few minutes ahead. Take the newest interval that is over, like in the other markets
+        over = None if df is None else df[df["datetime"] <= now]
+        if over is None or over.empty:
+            raise SourceError("CAISO", "sent no prices")
+        return prices.table(over[over["datetime"] == over["datetime"].max()], "caiso", "real-time, 5-min")
+
+    def day_ahead(self, day: dt.date) -> pd.DataFrame:
+        return day_ahead.one_day("caiso", day, self._day_ahead)
+
+    def _day_ahead(self, day: dt.date) -> pd.DataFrame | None:
+        hours = day_ahead.hours("caiso", day)
+        return self._oasis("PRC_LMP", "DAM", 12, hours[0] - day_ahead.HOUR, hours[-1])
+
+    def _oasis(self, report: str, market: str, version: int, first: dt.datetime, last: dt.datetime):
+        """The hubs' prices between two UTC times, from the operator's price server. None if it has none for then."""
+        with self._turn:  # it turns away whoever comes back within five seconds
+            time.sleep(max(0, self._free_at - time.monotonic()))
+            self._free_at = time.monotonic() + 5
         clock = "%Y%m%dT%H:%M-0000"
         answer = self._http.get(
             PRICES_URL,
             params={
-                "queryname": "PRC_INTVL_LMP",
-                "market_run_id": "RTM",
+                "queryname": report,
+                "market_run_id": market,
                 "node": ",".join(HUBS),
-                "startdatetime": (utc_now() - dt.timedelta(hours=1)).strftime(clock),
-                "enddatetime": (utc_now() + dt.timedelta(minutes=10)).strftime(clock),
-                "version": 3,
+                "startdatetime": first.strftime(clock),
+                "enddatetime": last.strftime(clock),
+                "version": version,
                 "resultformat": 6,  # CSV in a zip
             },
         )
         try:
             with zipfile.ZipFile(io.BytesIO(answer.content)) as files:
-                name = next(n for n in files.namelist() if n.endswith(".csv"))
-                raw = pd.read_csv(files.open(name))
-        except (zipfile.BadZipFile, StopIteration):
-            raise SourceError("CAISO", "sent no prices") from None  # a busy or empty OASIS sends a note in XML
-        wide = raw.pivot_table(index=["INTERVALENDTIME_GMT", "NODE"], columns="LMP_TYPE", values="VALUE").reset_index()
-        wide["datetime"] = pd.to_datetime(wide["INTERVALENDTIME_GMT"], utc=True).dt.tz_localize(None)
-        # Prices come out a few minutes ahead. Take the newest interval that is over, like in the other markets
-        over = wide[wide["datetime"] <= utc_now()]
-        if over.empty:
+                name = files.namelist()[0]
+                content = files.read(name)
+        except zipfile.BadZipFile:
+            raise SourceError("CAISO", "sent no prices") from None
+        if not name.endswith(".csv"):  # a note in XML
+            if b"No data returned" in content:
+                return None
             raise SourceError("CAISO", "sent no prices")
-        wide = over[over["datetime"] == over["datetime"].max()].rename(columns=PARTS)
-        wide["zone"] = wide["NODE"].map(HUBS)
-        return prices.table(wide, "caiso", "real-time, 5-min")
+        raw = pd.read_csv(io.BytesIO(content)).rename(columns={"MW": "VALUE"})  # so the day-ahead report calls dollars
+        wide = raw.pivot_table(index=["INTERVALENDTIME_GMT", "NODE"], columns="LMP_TYPE", values="VALUE").reset_index()
+        when = pd.to_datetime(wide["INTERVALENDTIME_GMT"], utc=True).dt.tz_localize(None)
+        return wide.rename(columns=PARTS).assign(datetime=when, zone=wide["NODE"].map(HUBS))
 
     def generation(self) -> pd.DataFrame:
         return _generation_cache.get("now", readable(self.name, self._generation))

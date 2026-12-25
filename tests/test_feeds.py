@@ -1,15 +1,17 @@
-"""The grid operators' own feeds: prices and generation, minutes old.
+"""The grid operators' own feeds: prices and generation, minutes old, and the day-ahead prices.
 
-The samples in tests/data are real answers from the evening of December 24, 2026, cut down to a few rows. The
+The samples in tests/data are real answers from December 24 and 25, 2026, cut down to a few rows. The
 right numbers were added up by hand from those files, or they come from another page of the same operator. PJM
 and New England need an account, so their answers are written by hand after their public documentation:
 PJM's "Data Miner 2 API guide" and https://webservices.iso-ne.com/docs/v1.1/.
 """
 
+import datetime as dt
 import io
 import json
 import sys
 import threading
+import time
 import zipfile
 from collections.abc import Callable
 from pathlib import Path
@@ -18,7 +20,7 @@ from typing import Any, NamedTuple
 import pandas as pd
 import pytest
 
-from gridpulse import fuels, prices
+from gridpulse import day_ahead, fuels, prices
 from gridpulse._cache import Cache
 from gridpulse._http import SourceError
 from gridpulse.bpa import BPAClient
@@ -28,10 +30,14 @@ from gridpulse.isone import ISONEClient
 from gridpulse.miso import MISOClient
 from gridpulse.nyiso import NYISOClient
 from gridpulse.pjm import PJMClient
+from gridpulse.regions import REGIONS
 from gridpulse.spp import SPPClient
 
 DATA = Path(__file__).parent / "data"
 T = pd.Timestamp
+PAGE = (
+    b"<!doctype html>\n<html><head><title>Maintenance</title></head>\n<body>We are down, sorry, come back soon</body>"
+)
 
 
 def sample(name):
@@ -248,6 +254,182 @@ def test_the_rocky_mountains_are_a_market_of_their_own(read):
     df = read("spp prices")
     assert prices.comparable(df)["zone"].tolist() == ["South Hub", "North Hub"]
     assert len(prices.comparable(read("ercot prices"))) == len(read("ercot prices"))
+
+
+# ── Day-ahead prices ─────────────────────────────────────────────────────────
+
+
+class Auction(NamedTuple):
+    client: Callable
+    host: str
+    answer: Any
+    not_yet: Any  # what the operator answers for a day that isn't out yet
+
+
+AUCTIONS = {
+    "caiso": Auction(
+        CAISOClient,
+        "oasis.caiso.com",
+        zipped(sample("caiso_day_ahead.csv")),
+        zipped("<m:ERR_DESC>No data returned for the specified selection</m:ERR_DESC>", "PRC_LMP_DAM_v12.xml"),
+    ),
+    "ercot": Auction(
+        ERCOTClient,
+        "dam_spp.html",
+        sample("ercot_day_ahead.html"),
+        "<br>The Day-Ahead Market for the current operating day has not completed.<br>",
+    ),
+    "miso": Auction(MISOClient, "da_expost_lmp", sample("miso_day_ahead.csv"), 404),
+    "nyiso": Auction(NYISOClient, "damlbmp_zone", sample("nyiso_day_ahead.csv"), 404),
+    "isone": Auction(ISONEClient, "WW_DALMP", sample("isone_day_ahead.csv"), "No data exists for this period."),
+    "spp": Auction(SPPClient, "da-lmp-by-settlement-location", sample("spp_day_ahead.csv"), 404),
+}
+CHRISTMAS = dt.date(2026, 12, 25)
+CLOCK_CHANGES = json.loads(sample("day_ahead_clock_changes.json"))
+
+
+@pytest.fixture
+def settled(web):
+    """Asks one market for the prices of a day. It gets the saved answer, unless the test brings another one."""
+
+    def ask(iso, answer=None, day=CHRISTMAS):
+        web.on(AUCTIONS[iso].host, AUCTIONS[iso].answer if answer is None else answer)
+        return AUCTIONS[iso].client().day_ahead(day)
+
+    return ask
+
+
+@pytest.mark.parametrize("iso", AUCTIONS)
+def test_every_market_settles_24_hours_in_the_shape_of_the_newest_prices(settled, iso):
+    df = settled(iso)
+    assert list(df.columns) == prices.COLUMNS and set(df["iso"]) == {iso} and set(df["market"]) == {"day-ahead, hourly"}
+    assert df["datetime"].is_monotonic_increasing and df["datetime"].dt.tz is None and df["lmp"].notna().all()
+    assert set(df.groupby("zone")["datetime"].nunique()) == {24}
+
+
+@pytest.mark.parametrize(
+    "iso, zone, hour_ending, price",
+    [
+        # The operator's web page has it under "17:00 EST", which is when the hour begins
+        ("nyiso", "New York City", "2026-12-25 23:00", 36.10),
+        # The dashboard's own file: "hourEnding": 18, "timestamp": "2026-12-25 18:00:00-0600"
+        ("ercot", "Houston Hub", "2026-12-26 00:00", 10.86),
+        # At 7:25 AM Eastern the table of live prices gave it as the day-ahead price of the running hour, "HE 8"
+        ("miso", "Minnesota Hub", "2026-12-25 13:00", 17.54),
+        # The layer "Hubs" of the operator's price map, with this time in GMT
+        ("spp", "South Hub", "2026-12-26 05:00", -1.13),
+    ],
+)
+def test_a_settled_price_belongs_to_the_hour_that_ends_then(settled, iso, zone, hour_ending, price):
+    df = settled(iso)
+    assert df[(df["zone"] == zone) & (df["datetime"] == T(hour_ending))]["lmp"].tolist() == [price]
+
+
+@pytest.mark.parametrize("iso", [iso for iso in AUCTIONS if iso != "ercot"])
+def test_a_settled_price_is_the_sum_of_its_parts(settled, iso):
+    df = prices.comparable(settled(iso))
+    rest = (df["lmp"] - df["energy"] - df["congestion"] - df["loss"]).groupby(df["datetime"])
+    if iso == "caiso":  # in the first hour the file has $5.86 for the carbon market, and nothing at noon
+        assert rest.mean()[[T("2026-12-25 09:00"), T("2026-12-25 20:00")]].tolist() == pytest.approx(
+            [5.86, 0], abs=0.02
+        )
+    else:
+        assert rest.mean().tolist() == pytest.approx([0] * 24, abs=0.02)
+    # Energy costs the same everywhere, which it only does with the right sign for New York's congestion
+    energy = df.groupby("datetime")["energy"]
+    assert (energy.max() - energy.min()).max() < 0.025
+
+
+@pytest.mark.parametrize(
+    "name, hours, first, right",
+    [
+        ("nyiso 2026-11-01", 25, "05:00", [35.17, 33.59, 32.90, 31.06]),  # 00:00, 01:00, 01:00 and 02:00 in the file
+        ("ercot 2024-11-03", 25, "06:00", [14.42, 11.60, 14.11, 9.54]),  # 1, 2, 2* and 3
+        ("isone 2026-11-01", 25, "05:00", [38.99, 35.56, 37.99, 37.57]),  # 01, 02, 02X and 03
+        ("caiso 2026-11-01", 25, "08:00", [49.47, 49.64, 50.20, 48.42]),  # 1, 2, 25 and 3
+        ("spp 2026-11-01", 25, "06:00", [22.21, 21.70, 22.93, 23.52]),
+        ("miso 2026-11-01", 24, "06:00", [28.77, 27.89, 27.47, 27.22]),  # the Midwest's market keeps its clock
+        ("nyiso 2026-03-08", 23, "06:00", [40.67, 37.45, 36.30, 31.85]),  # 00:00, 01:00, 03:00 and 04:00
+        ("ercot 2026-03-08", 23, "07:00", [41.38, 35.34, 33.03, 31.17]),  # 1, 2, 4 and 5
+        ("isone 2026-03-08", 23, "06:00", [32.35, 27.04, 23.78, 27.75]),
+        ("caiso 2026-03-08", 23, "09:00", [27.98, 27.22, 25.63, 22.68]),
+        ("spp 2026-03-08", 23, "07:00", [14.99, 13.33, 12.87, 12.32]),
+        ("miso 2026-03-08", 24, "06:00", [32.80, 30.70, 28.85, 25.44]),
+    ],
+)
+def test_the_hours_stay_in_order_when_the_clocks_change(settled, name, hours, first, right):
+    iso, day = name.split()
+    answer = zipped(CLOCK_CHANGES[name]) if iso == "caiso" else CLOCK_CHANGES[name]
+    df = settled(iso, answer, dt.date.fromisoformat(day)).pivot(index="datetime", columns="zone", values="lmp")
+    assert df.index.equals(pd.date_range(f"{day} {first}", periods=hours, freq="h")) and df.notna().all(axis=None)
+    assert df[{"nyiso": "New York City", "ercot": "Houston Hub"}.get(iso, df.columns[0])].head(4).tolist() == right
+
+
+@pytest.mark.parametrize("iso", AUCTIONS)
+def test_a_day_that_is_not_out_yet_is_asked_for_again_soon_and_then_kept(settled, web, monkeypatch, iso):
+    began, market = time.time(), AUCTIONS[iso]
+
+    def after(minutes, answer):
+        monkeypatch.setattr(day_ahead._cache, "_now", lambda: began + 60 * minutes)
+        return len(settled(iso, answer)["datetime"].unique()), len(web.asked(market.host))
+
+    assert after(0, market.not_yet) == (0, 1)
+    assert after(1, market.answer) == (0, 1)
+    assert after(3, market.answer) == (24, 2)
+    assert after(600, 503) == (24, 2)  # a published day doesn't change
+
+
+@pytest.mark.parametrize("iso", AUCTIONS)
+@pytest.mark.parametrize(
+    "answer", [503, PAGE, b"", b'["busy"]'], ids=["down", "a web page", "nothing", "something else"]
+)
+def test_trouble_is_not_taken_for_a_day_that_is_not_out_yet(settled, iso, answer):
+    with pytest.raises(SourceError, match=REGIONS[iso].label):
+        settled(iso, answer)
+
+
+@pytest.mark.parametrize(
+    "iso, old, new",
+    [
+        ("nyiso", b"12/25/2026 05:00", b"12/25/2026 04:00"),  # an hour that is there twice, and one that is missing
+        ("spp", b"12/25/2026 13:00:00,SPP", b"12/25/2026 14:00:00,SPP"),
+        ("isone", b'"05"', b'"25"'),
+        ("miso", b"HE 24", b"HE 25"),
+        ("ercot", b"> 5<", b"> 4<"),
+        ("nyiso", b"12/25/2026", b"12/26/2026"),  # the file of another day
+        ("spp", b"12/25/2026", b"12/24/2026"),
+    ],
+)
+def test_prices_that_do_not_fit_the_hours_of_the_day_are_refused(settled, iso, old, new):
+    """A price in the wrong hour would look as good as a right one."""
+    assert old in AUCTIONS[iso].answer
+    with pytest.raises(SourceError, match="don't fit the hours of 2026-12-25|can't be read"):
+        settled(iso, AUCTIONS[iso].answer.replace(old, new))
+
+
+def test_the_day_of_a_market_is_the_one_on_its_own_clock(clock_at):
+    clock_at("2026-12-25 05:30")  # 12:30 AM in New York, and 11:30 PM on the 24th in Chicago
+    assert day_ahead.days("nyiso") == (dt.date(2026, 12, 25), dt.date(2026, 12, 26))
+    assert day_ahead.days("spp")[0] == dt.date(2026, 12, 24)
+    assert day_ahead.days("miso")[0] == dt.date(2026, 12, 25)  # it runs on Eastern Standard Time, and in summer too
+    assert day_ahead.hours("miso", dt.date(2026, 7, 15))[0] == T("2026-07-15 06:00")
+
+
+def test_new_englands_public_file_is_asked_for_without_the_account(web, settled):
+    web.on("WW_DALMP", sample("isone_day_ahead.csv"))
+    ISONEClient("a-name", "a-word").day_ahead(CHRISTMAS)
+    assert "authorization" not in web.requests[-1].headers
+
+
+def test_californias_price_server_gets_its_five_quiet_seconds(web, clock_at, monkeypatch):
+    clock_at("2026-12-25 02:20:27")
+    web.on("PRC_INTVL_LMP", zipped(sample("caiso_prices.csv")))
+    web.on("PRC_LMP", AUCTIONS["caiso"].answer)
+    slept, client = [], CAISOClient()
+    monkeypatch.setattr("gridpulse.caiso.time.monotonic", lambda: 1000.0)
+    monkeypatch.setattr("gridpulse.caiso.time.sleep", slept.append)
+    assert len(client.prices()) == 3 and len(client.day_ahead(CHRISTMAS)) == 48
+    assert slept == [0, 5]
 
 
 # ── California hour by hour ──────────────────────────────────────────────────
@@ -537,10 +719,6 @@ def test_a_fuel_with_a_new_name_is_not_lost(read, name, old, new, made):
 
 
 # ── When a source misbehaves ─────────────────────────────────────────────────
-
-PAGE = (
-    b"<!doctype html>\n<html><head><title>Maintenance</title></head>\n<body>We are down, sorry, come back soon</body>"
-)
 
 
 @pytest.mark.parametrize("answer", [PAGE, b"", b'["busy"]'], ids=["a web page", "nothing", "something else"])
