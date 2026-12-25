@@ -47,6 +47,7 @@ The page is open to your own computer only. `gridpulse serve --host 0.0.0.0` ope
 | Demand | EIA, and the operator's own numbers for California | 1 to 3 hours, under one in California |
 | Generation | the operators' own feeds for California, Texas, New York, the Midwest, the Great Plains and Bonneville, EIA for the rest and for the hours before, except in California | minutes, or a day from EIA |
 | Prices | the operators' own feeds | minutes. PJM publishes a day later |
+| Day-ahead prices, which only the agent has | the operators' own files, without PJM | settled the day before, for each hour of today and, from about noon, of tomorrow |
 | Projects waiting to connect | six operators' public queue lists | days to a month |
 | Planned plants, retail prices, gas | EIA | days to two months |
 | Weather and warnings | Open-Meteo and the National Weather Service | minutes |
@@ -67,7 +68,7 @@ EIA publishes the grid operators' own forecasts, but only until midnight. GridPu
 
 ## The agent
 
-It's a tool loop on the Claude API with eight tools: demand (hourly since 2019), demand forecast, wholesale prices, a profile of each state with its power bills, fuel mix, weather, a renewables summary, and the projects that wait for a connection or are being built. It can go around eight times at most, and if it isn't done by then it says so.
+It's a tool loop on the Claude API with nine tools: demand (hourly since 2019), demand forecast, wholesale prices now, the prices settled in advance for today and tomorrow, a profile of each state with its power bills, fuel mix, weather, a renewables summary, and the projects that wait for a connection or are being built. It can go around eight times at most, and if it isn't done by then it says so.
 
 A tool that fails sends its error back as the result, so the model can try something else or say what's missing. The tools do the arithmetic, convert the times and say how old each reading is, because that's where the first version went wrong. It called day-old wind "current" and once slipped a decimal place.
 

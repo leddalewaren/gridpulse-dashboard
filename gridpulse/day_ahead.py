@@ -28,6 +28,7 @@ COME_OUT = {
     "spp": "between 1 and 2 PM Central time",
 }
 HOUR = pd.Timedelta(hours=1)
+PATIENCE = 20  # seconds. The file of the Great Plains has 4 MB, and the agent can wait longer than the page
 
 # A published day doesn't change, so it is kept. One that isn't out yet is asked for again after two minutes
 _cache = Cache(ttl=12 * 3600, keep=48 * 3600, retry=120)

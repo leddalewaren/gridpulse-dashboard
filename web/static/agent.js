@@ -15,6 +15,7 @@ const TOOLS = {
   get_demand: "Demand",
   get_ai_forecast: "Demand forecast",
   get_lmp: "Prices",
+  get_day_ahead_prices: "Day-ahead prices",
   get_state_profile: "State profile",
   get_fuel_mix: "Generation",
   get_weather: "Weather",

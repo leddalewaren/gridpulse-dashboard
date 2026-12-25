@@ -12,6 +12,7 @@ import datetime as dt
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 from pathlib import Path
 
 import pandas as pd
@@ -23,6 +24,7 @@ from rich.table import Table
 
 from gridpulse import GridPulse
 from gridpulse._time import age_text, utc_now
+from gridpulse.day_ahead import COME_OUT
 from gridpulse.regions import REGIONS
 
 
@@ -47,6 +49,7 @@ def main() -> int:
         for kind in ("prices", "generation"):
             if hasattr(client, kind):
                 checks[f"{REGIONS[key].label}: {kind}"] = getattr(client, kind)
+    checks |= {f"{REGIONS[key].label}: day-ahead prices": partial(gp.day_ahead, key) for key in COME_OUT}
 
     def run(check):
         started = time.time()

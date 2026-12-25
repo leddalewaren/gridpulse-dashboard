@@ -370,7 +370,8 @@ def test_a_day_that_is_not_out_yet_is_asked_for_again_soon_and_then_kept(settled
     began, market = time.time(), AUCTIONS[iso]
 
     def after(minutes, answer):
-        monkeypatch.setattr(day_ahead._cache, "_now", lambda: began + 60 * minutes)
+        for cache in Cache._all:
+            monkeypatch.setattr(cache, "_now", lambda: began + 60 * minutes)
         return len(settled(iso, answer)["datetime"].unique()), len(web.asked(market.host))
 
     assert after(0, market.not_yet) == (0, 1)

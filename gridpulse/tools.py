@@ -1,4 +1,4 @@
-"""The agent's eight look-up tools.
+"""The agent's nine look-up tools.
 
 What a tool returns shapes what the agent says, so every result
 - carries the time of the reading, on the region's own clock as well as in UTC, and says how old it is,
@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING
 
 import pandas as pd
 
-from . import demand_model, fuels
+from . import day_ahead, demand_model, fuels
 from ._json import clean
 from ._time import age_hours, age_text, clock, iso_z, to_local, to_utc, utc_now
 from ._together import together
@@ -100,9 +100,9 @@ DEFINITIONS = [
             "The newest wholesale electricity prices in $/MWh by zone or hub, with the average, the highest and the "
             "lowest, and for a single market the parts for energy, congestion and losses where it publishes them. "
             "Real-time prices for nyiso, caiso, ercot, miso and spp. PJM and New England need a key that may not be "
-            "set. BPA has no market price. The newest reading only, no price history and no price forecast. Also has "
-            "the newest daily price of natural gas at Henry Hub, a few days old, because gas plants often set the "
-            "power price."
+            "set. BPA has no market price. The newest reading only, without a history. For the hours ahead use "
+            "get_day_ahead_prices. Also has the newest daily price of natural gas at Henry Hub, a few days old, "
+            "because gas plants often set the power price."
         ),
         "input_schema": {
             "type": "object",
@@ -110,6 +110,34 @@ DEFINITIONS = [
                 "iso": {
                     "type": "string",
                     "description": "A market: nyiso, caiso, ercot, miso, spp, pjm or isone. Or 'all' to compare them.",
+                },
+            },
+            "required": ["iso"],
+        },
+    },
+    {
+        "name": "get_day_ahead_prices",
+        "description": (
+            "What each market settled in advance for every hour of today and, once it is out, of tomorrow, in $/MWh. "
+            "The right tool for 'will prices go up tonight?' and 'what does power cost tomorrow evening?'. For one "
+            "market: the average of each day and of each zone, the most expensive and the cheapest hour, the coming "
+            "hours one by one, and the newest real-time price beside the one that was settled for the same hour. For "
+            "'all': the days of the markets side by side. It has caiso, ercot, miso, nyiso, isone and spp, but not "
+            "pjm. Tomorrow's prices come out between about 9:30 AM Eastern (nyiso) and 1 PM Pacific time (caiso). It "
+            "has nothing from before today or after tomorrow."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "iso": {
+                    "type": "string",
+                    "description": "A market: caiso, ercot, miso, nyiso, isone or spp. Or 'all' to compare them.",
+                },
+                "zone": {
+                    "type": "string",
+                    "description": "One zone or hub of that market, such as 'New York City' or 'Houston Hub', for its "
+                    "own price in every coming hour. nyiso and ercot have so many of them that without this the hours "
+                    "only have the average, the highest and the lowest.",
                 },
             },
             "required": ["iso"],
@@ -239,6 +267,11 @@ def _round(value, digits: int = 0):
     if value is None or pd.isna(value):
         return None
     return round(float(value), digits) if digits else round(float(value))
+
+
+def _hour(when, tz: str) -> str:
+    """A clock time without the day: "5:00 PM PST"."""
+    return clock(when, tz).split(" on ")[0]
 
 
 def _day(value) -> str | None:
@@ -663,6 +696,134 @@ def _prices(gp: GridPulse, iso="all") -> dict:
     except (RuntimeError, IndexError):
         result["natural_gas"] = None
     return result
+
+
+_SETTLED = {
+    "what_this_is": "Day-ahead prices: what was settled for each hour in the market's auction of the day before. They "
+    "show what the market expected then. They are no forecast of the real-time price, which can end up far from them",
+    "age": "settled the day before",
+    "units": "$/MWh",
+}
+_SETTLED_NOTES = {
+    "all": "An hour is named by its end: 6:00 PM is the hour from 5 to 6 PM. The averages count every zone or hub the "
+    "same, however much power it uses.",
+    "miso": "MISO's days begin at midnight Eastern Standard Time, which is 11 PM Central time in winter.",
+    "spp": NOTES["spp"],
+}
+_NOT_PJM = (
+    "PJM is not in here. A program needs an account for its day-ahead prices, but anyone can look at them in PJM's "
+    "Data Viewer, at dataviewer.pjm.com."
+)
+
+
+def _ahead(gp: GridPulse, iso="all", zone=None) -> dict:
+    """What was settled for today and tomorrow. With a zone, all of it is about that zone."""
+    key = region_key(iso)
+    if key == "pjm":
+        return {"error": _NOT_PJM}
+    df = gp.day_ahead(key)
+    if df.empty:
+        return {"error": "No day-ahead price is available right now"}
+    if key == "all":
+        rows = {market: df[df["iso"] == market] for market in day_ahead.COME_OUT}
+        silent = [REGIONS[market].label for market in rows if rows[market].empty]
+        return {
+            **_SETTLED,
+            "markets": [
+                {"market": REGIONS[market].label, "place": REGIONS[market].place, **_settled_days(rows[market], market)}
+                for market in rows
+                if len(rows[market])
+            ],
+            "missing": _NOT_PJM + (f" No answer from {', '.join(silent)} right now." if silent else ""),
+            "notes": " ".join(_SETTLED_NOTES.values()),
+        }
+    if zone:
+        df = df[df["zone"] == _one_zone(df, zone)]
+    return {
+        **_SETTLED,
+        "market": REGIONS[key].label,
+        **({"zone": df["zone"].iloc[0]} if zone else {}),
+        **_settled_days(df, key, by_hour=True),
+        "newest_real_time_price": _beside_real_time(gp, key, df),
+        "notes": " ".join(_SETTLED_NOTES[name] for name in ("all", key) if name in _SETTLED_NOTES),
+    }
+
+
+def _one_zone(df: pd.DataFrame, words: str) -> str:
+    names, asked = sorted(df["zone"].unique()), words.strip().lower()
+    found = [name for name in names if name.lower() == asked] or [name for name in names if asked in name.lower()]
+    if len(found) != 1:
+        raise BadQuestion(f"Choose one of these zones: {', '.join(names)}")
+    return found[0]
+
+
+def _average(rows: pd.DataFrame) -> pd.Series:
+    """The price of each hour, averaged over the zones of one market. A zone that was asked for alone is the average."""
+    zones = comparable(rows) if rows["zone"].nunique() > 1 else rows
+    return zones.groupby("datetime")["lmp"].mean().map(lambda price: _round(price, 2))
+
+
+def _settled_days(df: pd.DataFrame, key: str, by_hour: bool = False) -> dict:
+    """Today and tomorrow in one market, each summed up in a few numbers. A day without prices says why."""
+    days, tz = {}, REGIONS[key].tz
+    for name, day in zip(("today", "tomorrow"), day_ahead.days(key), strict=True):
+        rows, date = df[df["datetime"].isin(day_ahead.hours(key, day))], f"{day:%a %b} {day.day}"
+        if rows.empty:
+            later = f" yet. They usually come out today {day_ahead.COME_OUT[key]}" if name == "tomorrow" else ""
+            days[name] = f"GridPulse has no prices for {date}{later}"
+            continue
+        average = _average(rows)
+        days[name] = {
+            "day": date,
+            "average_price": _round(average.mean(), 2),
+            "most_expensive_hour": {"hour_ending": _hour(average.idxmax(), tz), "price": average.max()},
+            "cheapest_hour": {"hour_ending": _hour(average.idxmin(), tz), "price": average.min()},
+            **(_zones_and_hours(rows, average, tz) if by_hour else {}),
+        }
+    return days
+
+
+def _zones_and_hours(rows: pd.DataFrame, average: pd.Series, tz: str) -> dict:
+    """One day by zone, and hour by hour as far as the hours aren't over."""
+    zones = rows.groupby("zone")["lmp"].mean().sort_values(ascending=False).round(2)
+    table = rows.pivot(index="datetime", columns="zone", values="lmp")[list(zones.index)]
+    if len(zones) > 8:  # eleven or more prices for every hour would bury the answer
+        high, low = (table.max(axis=1), table.idxmax(axis=1)), (table.min(axis=1), table.idxmin(axis=1))
+        table = pd.DataFrame(
+            dict(zip(("highest", "highest_zone", "lowest", "lowest_zone"), (*high, *low), strict=True))
+        )
+    if len(zones) > 1:
+        table.insert(0, "average", average)
+    coming = table[table.index > utc_now()]
+    return {
+        **({"average_price_by_zone": zones.to_dict()} if len(zones) > 1 else {}),
+        "prices_in_the_coming_hours": {
+            "columns": ["hour_ending", *table],
+            "rows": [[_hour(when, tz), *prices] for when, *prices in coming.itertuples(name=None)],
+        },
+    }
+
+
+def _beside_real_time(gp: GridPulse, key: str, ahead: pd.DataFrame) -> dict | str:
+    """The newest real-time price next to the one that was settled for the same hour, over the zones that have both."""
+    if gp.missing_key(key):
+        return f"Missing: {REGIONS[key].label} gives it only to people with a free account, and none is set up here"
+    try:
+        now = gp.lmp(key)
+    except RuntimeError as error:
+        return f"Missing: {error}"
+    when = now["datetime"].max()
+    then = ahead[(ahead["datetime"] == when.ceil("h")) & ahead["zone"].isin(now["zone"])]
+    if then.empty:
+        return "Can't be compared: it is from an hour that is not in these two days"
+    real, settled = (_average(rows).iloc[0] for rows in (now[now["zone"].isin(then["zone"])], then))
+    return {
+        "real_time_price": real,
+        "kind": now["market"].iloc[0],
+        **_when(when, key),
+        "day_ahead_price_for_that_hour": settled,
+        "real_time_is_higher_by_usd": _round(real - settled, 2),
+    }
 
 
 def _beside(sums) -> dict:
@@ -1151,6 +1312,7 @@ _HANDLERS = {
     "get_demand": _demand,
     "get_ai_forecast": _forecast,
     "get_lmp": _prices,
+    "get_day_ahead_prices": _ahead,
     "get_fuel_mix": _generation,
     "get_weather": _weather,
     "get_renewable_summary": _renewables,

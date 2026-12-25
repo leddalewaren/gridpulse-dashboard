@@ -5,9 +5,11 @@ import json
 import pandas as pd
 import pytest
 
-from gridpulse import fuels, prices, tools
+from gridpulse import day_ahead, fuels, prices, tools
 from gridpulse._http import SourceError
+from gridpulse.checks import check
 from gridpulse.nws import EVENTS
+from gridpulse.nyiso import ZONES
 from tests.grid import NOW, Grid, demand_rows, generation
 
 
@@ -547,6 +549,142 @@ def test_prices_say_first_that_they_are_not_typical(use):
     assert first[0] == "what_this_is" and "typical" in first[1]
 
 
+# ── Day-ahead prices ─────────────────────────────────────────────────────────
+
+
+def test_what_was_settled_for_today_and_tomorrow(use):
+    """ "Will prices go up tonight?" and "what does power cost tomorrow evening?" had no answer."""
+    r = use("get_day_ahead_prices", iso="nyiso")  # it is 9:08 PM on December 24 in New York
+    assert list(r)[0] == "what_this_is" and "no forecast of the real-time price" in r["what_this_is"]
+    today, tomorrow = r["today"], r["tomorrow"]
+    # In the first hour the two places cost $31 and $11, and a dollar more in each of the 23 hours after it
+    assert (today["day"], today["average_price"]) == ("Thu Dec 24", 21 + 23 / 2)
+    assert today["cheapest_hour"] == {"hour_ending": "1:00 AM EST", "price": 21}
+    assert today["most_expensive_hour"] == {"hour_ending": "12:00 AM EST", "price": 44}
+    assert today["average_price_by_zone"] == {"New York City": 42.5, "West": 22.5}
+    assert today["prices_in_the_coming_hours"] == {
+        "columns": ["hour_ending", "average", "New York City", "West"],
+        "rows": [["10:00 PM EST", 42, 52, 32], ["11:00 PM EST", 43, 53, 33], ["12:00 AM EST", 44, 54, 34]],
+    }
+    assert (tomorrow["day"], tomorrow["average_price"]) == ("Fri Dec 25", 27.5)
+    assert len(tomorrow["prices_in_the_coming_hours"]["rows"]) == 24
+    assert tomorrow["prices_in_the_coming_hours"]["rows"][17] == ["6:00 PM EST", 33, 43, 23]
+
+
+def test_the_newest_price_stands_beside_the_one_settled_for_its_hour(use):
+    now = use("get_day_ahead_prices", iso="nyiso")["newest_real_time_price"]
+    assert (now["real_time_price"], now["time"]) == (24.07, "9:00 PM EST on Dec 24")  # the last minutes of that hour
+    assert now["day_ahead_price_for_that_hour"] == (51 + 31) / 2 and now["real_time_is_higher_by_usd"] == -16.93
+
+
+@pytest.mark.parametrize(
+    "when, words",
+    [
+        ("2026-12-24 05:00", "is from an hour that is not in these two days"),  # just before midnight on the 23rd
+        (SourceError("NYISO", "did not answer in time"), "Missing: NYISO did not answer in time"),
+    ],
+)
+def test_a_missing_comparison_has_a_reason(use, monkeypatch, when, words):
+    def lmp(self, iso):
+        if isinstance(when, Exception):
+            raise when
+        return prices.table([{"datetime": pd.Timestamp(when), "zone": "West", "lmp": 9.0}], iso, "real-time, 5-min")
+
+    monkeypatch.setattr(Grid, "lmp", lmp)
+    r = use("get_day_ahead_prices", iso="nyiso")
+    assert words in r["newest_real_time_price"] and r["today"]["average_price"] == 32.5
+
+
+def test_prices_that_are_not_out_yet_come_with_the_time_they_usually_do(use):
+    r = use("get_day_ahead_prices", iso="ercot")
+    assert r["today"]["average_price"] == 14 and r["tomorrow"] == (
+        "GridPulse has no prices for Fri Dec 25 yet. They usually come out today between 12:30 and 1 PM Central time"
+    )
+
+
+def test_one_place_can_be_asked_for_by_name(use):
+    """New York City is one of eleven zones, and without its name only the extremes are listed by hour."""
+    r = use("get_day_ahead_prices", iso="nyiso", zone="new york")
+    assert r["zone"] == "New York City" and r["today"]["average_price"] == 42.5
+    assert r["today"]["prices_in_the_coming_hours"]["columns"] == ["hour_ending", "New York City"]
+    assert r["newest_real_time_price"]["real_time_is_higher_by_usd"] == round(28.15 - 51, 2)
+    error = use("get_day_ahead_prices", iso="nyiso", zone="Zone J")["error"]
+    assert error == "Choose one of these zones: New York City, West"
+
+
+class Auctions(Grid):
+    """The same prices in many places: one dollar more for each place and for each hour."""
+
+    zones = []
+
+    def day_ahead(self, iso="all"):
+        rows = [
+            {"datetime": end, "zone": zone, "lmp": 10.01 + place + hour}
+            for day in day_ahead.days(iso)
+            for hour, end in enumerate(day_ahead.hours(iso, day))
+            for place, zone in enumerate(self.zones)
+        ]
+        return prices.table(rows, iso, "day-ahead, hourly")
+
+
+def test_many_zones_are_summed_up_and_the_result_stays_short(use, clock_at, monkeypatch):
+    clock_at("2026-12-24 14:35")  # when New York's prices come out and the list of the coming hours is longest
+    monkeypatch.setattr(Auctions, "zones", list(ZONES.values()))
+    r = use("get_day_ahead_prices", Auctions(), iso="nyiso")
+    table = r["today"]["prices_in_the_coming_hours"]
+    assert table["columns"] == ["hour_ending", "average", "highest", "highest_zone", "lowest", "lowest_zone"]
+    assert table["rows"][0] == ["10:00 AM EST", 24.01, 29.01, "Long Island", 19.01, "West (Buffalo)"]
+    assert len(r["today"]["average_price_by_zone"]) == 11 and len(json.dumps(r)) < 5000
+
+
+def test_the_rocky_mountains_have_their_own_column_and_no_say_in_the_average(use, monkeypatch):
+    monkeypatch.setattr(Auctions, "zones", ["North Hub", "South Hub", prices.SPP_WEST])
+    r = use("get_day_ahead_prices", Auctions(), iso="spp")
+    table = r["tomorrow"]["prices_in_the_coming_hours"]
+    assert dict(zip(table["columns"], table["rows"][0], strict=True)) == {
+        "hour_ending": "1:00 AM CST",
+        "average": 10.51,
+        prices.SPP_WEST: 12.01,
+        "South Hub": 11.01,
+        "North Hub": 10.01,
+    }
+    assert "market of its own" in r["notes"]
+    alone = use("get_day_ahead_prices", Auctions(), iso="spp", zone="Rockies")
+    assert alone["tomorrow"]["cheapest_hour"]["price"] == 12.01
+
+
+def test_the_midwest_says_when_its_day_begins(use, monkeypatch):
+    monkeypatch.setattr(Auctions, "zones", ["Illinois Hub", "Texas Hub"])
+    r = use("get_day_ahead_prices", Auctions(), iso="miso")
+    assert r["tomorrow"]["cheapest_hour"]["hour_ending"] == "12:00 AM CST"  # its first hour is from 11 PM to midnight
+    assert "11 PM Central time in winter" in r["notes"]
+
+
+def test_the_markets_side_by_side_and_the_ones_that_are_missing(use):
+    r = use("get_day_ahead_prices")
+    texas, new_york = r["markets"]
+    assert new_york["market"] == "NYISO" and new_york["tomorrow"]["average_price"] == 27.5
+    assert texas["place"] == "Texas" and "between 12:30 and 1 PM" in texas["tomorrow"]
+    assert "prices_in_the_coming_hours" not in new_york["today"]
+    assert "needs an account" in r["missing"] and "No answer from CAISO, MISO, ISO-NE, SPP right now" in r["missing"]
+
+
+def test_pjms_day_ahead_prices_are_said_to_be_missing_and_where_to_look(use):
+    assert "dataviewer.pjm.com" in use("get_day_ahead_prices", iso="PJM")["error"]
+
+
+def test_the_check_follows_an_answer_about_tomorrow(use):
+    results = [json.dumps(use("get_day_ahead_prices", iso="nyiso"))]
+    honest = (
+        "No. In New York (NYISO), power was settled at $32.50/MWh on average for today and $27.50 for tomorrow, $5.00 "
+        "less. Tomorrow evening it costs $33.00 in the hour ending 6 PM, and in New York City $43.00. Right now "
+        "real-time power is at $24.07, which is $16.93 below the $41.00 that was settled for this hour.\n\n"
+        "| Hour ending | Average | New York City |\n|---|---|---|\n| 10 PM EST | $42.00 | $52.00 |"
+    )
+    assert check(honest, results)["unsourced"] == []
+    assert check("Tomorrow evening it costs $36.40/MWh.", results)["unsourced"] == ["$36.40/MWh"]
+
+
 # ── Weather ──────────────────────────────────────────────────────────────────
 
 
@@ -676,6 +814,7 @@ def test_the_names_and_their_descriptions():
         "get_demand",
         "get_ai_forecast",
         "get_lmp",
+        "get_day_ahead_prices",
         "get_state_profile",
         "get_fuel_mix",
         "get_weather",

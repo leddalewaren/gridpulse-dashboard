@@ -9,12 +9,12 @@ import pandas as pd
 import pytest
 
 import gridpulse._http as http
-from gridpulse import GridPulse, fuels, prices
+from gridpulse import GridPulse, day_ahead, fuels, prices
 from gridpulse._cache import Cache
 from gridpulse._http import USER_AGENT, RetryClient, SourceError
 from gridpulse._time import age_text, clock, iso_z, to_utc
 from gridpulse._together import INNER, SECONDS, optional, together
-from gridpulse.regions import CITIES, EVERYWHERE, MAIN, MARKETS, REGIONS, demand_level, region_key
+from gridpulse.regions import CITIES, EVERYWHERE, MAIN, MARKETS, REGIONS, BadQuestion, demand_level, region_key
 from gridpulse.states import STATE_NAMES
 
 # ── Requests ─────────────────────────────────────────────────────────────────
@@ -398,6 +398,44 @@ def test_what_could_not_be_checked_is_said_and_never_looks_like_a_quiet_day():
     assert signals[0]["headline"] == (
         "Not checked right now: demand, the days ahead, prices, generation, natural gas and weather warnings"
     )
+
+
+class Auctions:
+    """Plays an operator whose prices of today are out. Tomorrow's come, are missing, or make trouble."""
+
+    def __init__(self, iso, today=20.0, tomorrow=None):
+        self.iso, self.prices = iso, dict(zip(day_ahead.days(iso), (today, tomorrow), strict=True))
+
+    def day_ahead(self, day):
+        price = self.prices[day]
+        if isinstance(price, Exception):
+            raise price
+        rows = [{"datetime": end, "zone": "Hub", "lmp": price} for end in day_ahead.hours(self.iso, day)]
+        return prices.table(rows if price else None, self.iso, "day-ahead, hourly")
+
+
+def test_the_prices_of_today_and_tomorrow_come_together_and_fail_apart(clock_at, caplog):
+    clock_at("2026-12-25 19:00")
+    trouble, gp = SourceError("MISO", "answered with error 503"), GridPulse(eia_api_key="k")
+    gp.new_england = Auctions("isone", 25.0, 26.0)  # its file is public, so no account is needed
+    gp.operators = {
+        "caiso": Auctions("caiso"),
+        "ercot": Auctions("ercot", trouble, None),
+        "miso": Auctions("miso", 30.0, trouble),
+        "nyiso": Auctions("nyiso", None, None),
+        "spp": Auctions("spp", 10.0, 11.0),
+    }
+    df = gp.day_ahead("isone")
+    assert df["lmp"].tolist() == [25.0] * 24 + [26.0] * 24 and df["datetime"].is_monotonic_increasing
+    assert df["datetime"].iloc[0] == pd.Timestamp("2026-12-25 06:00")  # 1 AM in New England
+    assert gp.day_ahead("miso")["lmp"].tolist() == [30.0] * 24 and "MISO answered with error 503" in caplog.text
+    with pytest.raises(SourceError, match="error 503"):
+        gp.day_ahead("ercot")
+    assert gp.day_ahead("nyiso").empty
+    assert gp.day_ahead("all").groupby("iso").size().to_dict() == {"caiso": 24, "miso": 24, "isone": 48, "spp": 48}
+    for iso in ("pjm", "bpa"):
+        with pytest.raises(BadQuestion, match="Markets with them: caiso, ercot, miso, nyiso, isone, spp"):
+            gp.day_ahead(iso)
 
 
 def test_one_slow_market_costs_only_its_own_prices(monkeypatch):

@@ -52,6 +52,7 @@ FUELS = {
 DEMAND, NET = "Current demand", "Net demand"  # both without what batteries take in
 
 _prices_cache = Cache(ttl=120)  # OASIS turns away callers who come back within seconds
+_settled_cache = Cache(ttl=60)  # so that two days are one request
 _generation_cache = Cache(ttl=120)
 _day_cache = Cache(ttl=300, patience=3)  # today and yesterday. All other regions wait for this demand
 _past_cache = Cache(ttl=7 * 86400, keep=30 * 86400)  # the days before, which don't change any more
@@ -78,8 +79,11 @@ class CAISOClient(Source):
         return day_ahead.one_day("caiso", day, self._day_ahead)
 
     def _day_ahead(self, day: dt.date) -> pd.DataFrame | None:
-        hours = day_ahead.hours("caiso", day)
-        return self._oasis("PRC_LMP", "DAM", 12, hours[0] - day_ahead.HOUR, hours[-1])
+        first = min(day, day_ahead.days("caiso")[0])
+        begin = day_ahead.hours("caiso", first)[0] - day_ahead.HOUR
+        end = day_ahead.hours("caiso", first + dt.timedelta(days=1))[-1]
+        df = _settled_cache.get(first, lambda: self._oasis("PRC_LMP", "DAM", 12, begin, end))
+        return None if df is None else df[df["datetime"].isin(day_ahead.hours("caiso", day))]
 
     def _oasis(self, report: str, market: str, version: int, first: dt.datetime, last: dt.datetime):
         """The hubs' prices between two UTC times, from the operator's price server. None if it has none for then."""
