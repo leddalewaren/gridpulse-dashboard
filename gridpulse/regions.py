@@ -125,8 +125,9 @@ EVERYWHERE: dict[str, Region] = {**REGIONS, LOWER_48.key: LOWER_48}
 MAIN = tuple(k for k, r in REGIONS.items() if r.cities)  # the eight on the page's cards
 MARKETS = tuple(k for k in MAIN if k != "bpa")  # the seven with market prices
 
+# What people call the regions. The names the tools and the page show, and EIA's codes, come from the table above
 _ALIASES = {
-    "iso-ne": "isone",
+    **{name.lower(): key for key, r in EVERYWHERE.items() for name in (r.label, r.eia, r.name, r.name.split(" (")[0])},
     "iso ne": "isone",
     "neiso": "isone",
     "new england": "isone",
@@ -138,7 +139,6 @@ _ALIASES = {
     "u.s.": "us48",
     "usa": "us48",
     "total": "us48",
-    "lower 48": "us48",
     "national": "us48",
 }
 
@@ -148,7 +148,7 @@ class BadQuestion(ValueError):
 
 
 def region_key(text: str | None, default: str = "all") -> str:
-    """Turn what a person or the agent wrote ("PJM", "ISO-NE", None) into a region key or "all"."""
+    """Turn what a person or the agent wrote ("PJM", "Duke FL", "ERCO", None) into a region key or "all"."""
     word = (text or default).strip().lower()
     word = _ALIASES.get(word, word)
     if word in ("all", "") or word in EVERYWHERE:
