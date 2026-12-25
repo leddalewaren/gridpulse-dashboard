@@ -343,3 +343,9 @@ PRICED = "| Market | {} |\n|---|---|\n| New York | {} |"
 def test_a_price_in_another_unit_has_to_be_converted(right, wrong):
     data = [json.dumps({"average_price": 23.1})]
     assert check(right, data)["unsourced"] == [] and len(check(wrong, data)["unsourced"]) == 1
+
+
+def test_an_age_keeps_its_unit():
+    data = [json.dumps({"regions": [{"age": "68 minutes old"}, {"age": "30.7 hours old"}]})]
+    assert check("PJM's reading is 68 hours old.", data)["unsourced"] == ["68 hours old"]
+    assert check("One is 68 minutes old, the other about 31 hours old, and gas 3 days old.", data)["unsourced"] == []

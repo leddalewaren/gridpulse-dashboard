@@ -293,6 +293,7 @@ def test_which_region_is_closest_to_its_record(use):
     result = use("get_demand", iso="all")
     assert result["closest_to_its_record"]["of_the_eight_main_regions"] == {"region": "SPP", "percent_of_record": 64.7}
     assert list(result["percent_of_record_in_order"]) == ["SPP", "ERCOT", "PJM"]
+    assert result["sums_of_the_newest_hours_mw"]["the_eight_main_regions"] == 94760 + 57885 + 37500
 
 
 def test_a_region_says_what_it_is(use):

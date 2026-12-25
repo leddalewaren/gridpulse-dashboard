@@ -443,6 +443,11 @@ def _demand_everywhere(gp: GridPulse) -> dict:
         }
         if total
         else None,
+        "sums_of_the_newest_hours_mw": {
+            "the_seven_markets": _round(now[now["iso"].isin(MARKETS)]["mw"].sum()),
+            "the_eight_main_regions": _round(now[now["iso"].isin(MAIN)]["mw"].sum()),
+            "the_ten_utilities": _round(now[~now["iso"].isin(MAIN)]["mw"].sum()),
+        },
         "percent_of_record_in_order": {
             row["region"]: row["percent_of_record"]
             for row in sorted(regions, key=lambda row: -row["percent_of_record"])

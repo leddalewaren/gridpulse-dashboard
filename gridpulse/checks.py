@@ -514,6 +514,16 @@ def _follows_from(figure: Figure, known: list[Figure]) -> bool:
     return len(alike) > 2 and _is(figure, sum(o.value for o in alike), sum(o.slack for o in alike))
 
 
+_AGE = re.compile(r"\b(\d+(?:\.\d+)?)[\s-](minute|hour|day)s?[\s-]old\b", re.IGNORECASE)
+
+
+def _ages_in_another_unit(answer: str, results: list[str]) -> list[str]:
+    """ "68 hours old" for a reading that is 68 minutes old. Other ages are left alone, because many are reckoned."""
+    told = {(number, unit.lower()) for number, unit in _AGE.findall(" ".join(results))}
+    numbers = {number for number, _ in told}
+    return [m.group() for m in _AGE.finditer(_plain(answer)) if m[1] in numbers and (m[1], m[2].lower()) not in told]
+
+
 def check(answer: str, results: list[str], said_before: str = "") -> dict:
     """
     Compare an answer with the tool results behind it.
@@ -537,9 +547,10 @@ def check(answer: str, results: list[str], said_before: str = "") -> dict:
         known += found  # a share can follow from a total that was only just found to be right
         open_ = [figure for figure in open_ if figure not in found]
     once = lambda some: list(dict.fromkeys(figure.text for figure in some))
+    ages = _ages_in_another_unit(answer, results)
     return {
-        "figures": len(figures),
+        "figures": len(figures) + len(ages),
         "sourced": len(figures) - len(repeated) - len(open_),
         "repeated": once(repeated),
-        "unsourced": once(open_),
+        "unsourced": once(open_) + ages,
     }
