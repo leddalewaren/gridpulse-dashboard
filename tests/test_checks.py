@@ -541,6 +541,14 @@ BILL = """The gap between the two states is {}¢/kWh, and power for a month of 3
 | October 2025 | 31.77¢ | 9.02¢ |"""
 
 
+def test_a_gap_can_be_between_any_two_rows_above_it():
+    data = [json.dumps({"price": 38.77, "energy": 27.97, "greenhouse_gas": 11.32}), json.dumps({"price": 41.79})]
+    rows = ("| $/MWh | SP15 |", "|---|---|", "| Real time | 38.77 |", "| Energy | 27.97 |", "| Carbon | 11.32 |")
+    table = "\n".join([*rows, "| Day-ahead | 41.79 |"])
+    assert check(f"{table}\n| Real time minus day-ahead | -3.02 |", data)["unsourced"] == []
+    assert check(f"{table}\n| Real time minus day-ahead | -3.20 |", data)["unsourced"] == ["-3.20"]
+
+
 def test_two_columns_have_a_gap_and_a_year_in_a_name_is_no_figure():
     data = [json.dumps({"cents_per_kwh": [32.78, 10.41, 31.77, 9.02]})]
     assert check(BILL.format("22.37", "8,640"), data, "We use 12 MW.")["unsourced"] == []

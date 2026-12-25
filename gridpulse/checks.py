@@ -100,7 +100,7 @@ _COUNTED = re.compile(
 )
 # The name of a row or a column of a table whose figures are worked out from the others
 _WORKED_OUT = re.compile(
-    r"\b(?:gap|change|difference|spread|ratio|total|sum|average|mean|net|minus|less|versus|vs|combined|both|others?"
+    r"\b(?:gap|change|difference|growth|increase|decrease|rise|drop|spread|ratio|total|sum|average|mean|net|minus|less|versus|vs|combined|both|others?"
     r"|else|rest|remainder|remaining|all|together)\b|Δ|×|÷|(?-i:[A-Z]{3} \+ [A-Z])",
     re.IGNORECASE,
 )
@@ -378,7 +378,7 @@ class Facts:
             if figure.kind in (kind, "any") and len(numbers) <= 48:
                 gaps = [abs(one - other) for one, other in combinations(numbers, 2)]
                 by_chance = 2 * figure.slack * len(gaps) / (max(gaps) or 1)
-                if by_chance < 0.02 and any(abs(abs(figure.value) - gap) < figure.slack for gap in gaps):
+                if by_chance < 0.03 and any(abs(abs(figure.value) - gap) < figure.slack for gap in gaps):
                     return True
         return False
 
@@ -567,6 +567,10 @@ def _is_from_a_table(figure: Figure, known: list[Figure]) -> bool:
         len(line) == 2 and here and here.table == line[0].cell.table and _is_from_pair(figure, *line) for line in lines
     ):
         return True
+    if any(
+        len(line) <= 8 and any(_is_from_pair(figure, *two) for two in combinations(line, 2)) for line in (above, before)
+    ):
+        return True  # "Real time minus day-ahead", below the rows for the parts of a price
     if not here and any(len(line) == 2 and _is_from_pair(figure, *line) for line in rows.values()):
         return True  # "The gap is $18" under a table with a column for each of the two
     rest, slack = sum(other.value for other in above), sum(other.slack for other in above)
