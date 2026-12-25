@@ -993,7 +993,7 @@ def _state(gp: GridPulse, state=None, sector="residential") -> dict:
     cents = lambda rows: {row.state_name: _round(row.price_cents_kwh, 2) for row in rows.itertuples()}
     bills = lambda rows: {row.state_name: _round(row.bill_usd_month) for row in rows.itertuples()}
     month = df["period"].max()
-    result = {"age": f"from {pd.Period(month):%B %Y}", "sector": sector}
+    result = {"age": f"from {pd.Timestamp(month):%B %Y}", "sector": sector}
     if state:
         word = state.strip().lower()  # Hawaii and Alaska have prices too, and `state_code` doesn't know them
         if word in ("us", "usa", "united states", "us48"):
@@ -1046,10 +1046,10 @@ def _made_in(gp: GridPulse, state: str) -> dict | str:
         sums = fuels.shares(rows).iloc[0]
     except (RuntimeError, IndexError):
         return "missing right now"
-    last = pd.Period(rows["datetime"].iloc[0], freq="M")
+    last = rows["datetime"].iloc[0]
     made = rows[rows["mwh"] > 0].sort_values("mwh", ascending=False)
     return {
-        "months": f"{last - 11:%B %Y} to {last:%B %Y}",
+        "months": f"{last - pd.DateOffset(months=11):%B %Y} to {last:%B %Y}",
         "twh": _round(sums["total_mwh"] / 1e6, 1),
         "percent_by_fuel": {row.fuel: _round(row.mwh / sums["total_mwh"] * 100, 1) for row in made.itertuples()},
         "renewable_percent": sums["renewable_pct"],
