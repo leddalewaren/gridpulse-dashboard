@@ -31,6 +31,7 @@ _REGION = (
     "caiso (California), ercot (Texas), miso (Midwest), pjm (Mid-Atlantic to Chicago), nyiso (New York), isone (New "
     "England), spp (Great Plains) or bpa (Bonneville, federal power in the Northwest, without Seattle and Portland)"
 )
+_UTILITIES = "; ".join(f"{key} ({REGIONS[key].name})" for key in REGIONS if key not in MAIN)
 _LABEL = {key: REGIONS[key].label if key in REGIONS else key.title() for key in CITIES}  # also "Southeast"
 _CITIES = "; ".join(f"{_LABEL[key]}: {', '.join(city.name for city in cities)}" for key, cities in CITIES.items())
 
@@ -50,8 +51,8 @@ DEFINITIONS = [
                 "iso": {
                     "type": "string",
                     "description": (
-                        f"One region: {_REGION}. 'us48' for the Lower 48 states as a whole, over hours or days. Or "
-                        "'all' to compare regions now."
+                        f"One region: {_REGION}. Or a utility outside the markets: {_UTILITIES}. 'us48' for the Lower "
+                        "48 states as a whole, over hours or days. Or 'all' to compare them now."
                     ),
                 },
                 "hours": {
