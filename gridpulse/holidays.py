@@ -2,7 +2,7 @@
 
 Two things make a holiday special for the demand forecast. On six holidays most offices and factories are
 closed, so they count as Sundays. The smaller federal holidays, such as Columbus Day, look like any workday.
-And on nine days people do something else at every hour: they cook, travel or go to bed late. What that does to
+And on ten days people do something else at every hour: they cook, travel or go to bed late. What that does to
 demand was learned from eight years of data with `scripts/holidays.py` and is stored in holidays.json.
 """
 
@@ -27,7 +27,7 @@ def _next(weekday: int, day: pd.Timestamp) -> pd.Timestamp:
 
 
 def special_days(year: int) -> dict[str, pd.Timestamp]:
-    """The nine days with a daily curve of their own."""
+    """The ten days with a daily curve of their own."""
     thanksgiving = _next(THURSDAY, pd.Timestamp(year, 11, 22))
     easter = pd.Timestamp(year, 1, 1) + Easter()
     return {
@@ -39,6 +39,7 @@ def special_days(year: int) -> dict[str, pd.Timestamp]:
         "Day after Thanksgiving": thanksgiving + DAY,
         "Christmas Eve": pd.Timestamp(year, 12, 24),
         "Christmas": pd.Timestamp(year, 12, 25),
+        "Day after Christmas": pd.Timestamp(year, 12, 26),
         "New Year's Eve": pd.Timestamp(year, 12, 31),
     }
 

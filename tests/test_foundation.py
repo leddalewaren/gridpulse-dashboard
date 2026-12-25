@@ -12,7 +12,7 @@ import gridpulse._http as http
 from gridpulse import GridPulse, day_ahead, fuels, prices
 from gridpulse._cache import Cache
 from gridpulse._http import USER_AGENT, RetryClient, SourceError
-from gridpulse._time import age_text, clock, iso_z, to_utc
+from gridpulse._time import age_text, clock, iso_z, to_utc, utc_now
 from gridpulse._together import INNER, SECONDS, optional, together
 from gridpulse.client import NeedsKey
 from gridpulse.regions import CITIES, EVERYWHERE, MAIN, MARKETS, REGIONS, BadQuestion, demand_level, region_key
@@ -438,6 +438,18 @@ def test_what_could_not_be_checked_is_said_and_never_looks_like_a_quiet_day():
     assert len(signals) == 1 and signals[0]["category"] == "missing"
     assert signals[0]["headline"] == (
         "Not checked right now: demand, the days ahead, prices, generation, natural gas and weather warnings"
+    )
+
+
+def test_a_market_that_does_not_answer_is_named(monkeypatch):
+    """Texas, the Midwest and California were down, and the list of what stands out didn't say so."""
+    gp = GridPulse(eia_api_key="k")
+    one = prices.table([{"datetime": utc_now(), "zone": "North Hub", "lmp": 30.0}], "ercot", "real-time, 5-min")
+    monkeypatch.setattr(gp.operators["ercot"], "prices", lambda: one)
+    assert gp.silent_markets(gp.lmp("all")) == ["caiso", "miso", "nyiso", "spp"]  # the other two need a key
+    (signal,) = gp.signals()
+    assert (
+        "prices in California, prices in the Midwest, prices in New York and prices in the Great" in signal["headline"]
     )
 
 

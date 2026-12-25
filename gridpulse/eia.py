@@ -329,7 +329,8 @@ class EIAClient(Source):
         - PJM's forecast moves to the hour it is for. See `LABELLED_BY_START`.
         - The total of the Lower 48 fits the regions. EIA adds up all utilities, so what is wrong in one of them is
           wrong in the total too, and is taken out by the same amount. For what belongs there instead, see
-          `_best_guess`. An hour in which a region has not even that is left out.
+          `_best_guess`. An hour in which a region has not even that is left out. So is the sum of the forecasts
+          where one of them is missing.
         """
         nation = bool(self._california) and "us48" in regions
         raw = self._hourly(
@@ -363,6 +364,8 @@ class EIAClient(Source):
                 right["caiso"] = right["caiso"].fillna(with_charging)  # rather 2% too much than no total
             mw["us48"] -= (at_eia[parts].fillna(0) - right).sum(axis=1, skipna=False)
             forecast["us48"] += (forecast[parts] - planned[parts]).sum(axis=1)
+            # In every fifth hour of 2026 one of the forecasts was missing, and the sum was 6% too low on average
+            forecast["us48"] = forecast["us48"].where(forecast[parts].notna().all(axis=1))
         self._wait_for_the_rest(mw, forecast, planned)
 
         rows = [

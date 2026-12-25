@@ -3,6 +3,7 @@
 import pandas as pd
 
 from gridpulse import day_ahead, fuels, prices
+from gridpulse.client import GridPulse
 from gridpulse.queue import QueueClient, _fits
 from gridpulse.regions import MAIN, REGIONS, demand_level
 
@@ -127,6 +128,8 @@ class Grid:
         tables = [prices.table(rows[key], key, "day-ahead, hourly") for key in rows if iso in ("all", key)]
         return pd.concat(tables) if tables else pd.DataFrame(columns=prices.COLUMNS)
 
+    silent_markets = GridPulse.silent_markets
+
     def missing_key(self, market):
         return ["Make a free account."] if market in ("pjm", "isone") else None
 
@@ -188,15 +191,17 @@ class Grid:
             {"iso": "miso", "projects": 2, "as_of": "2026-12-24", "problem": None},
             {"iso": "ercot", "projects": 1, "as_of": "2026-12-01", "problem": None},
             {"iso": "caiso", "projects": 1, "as_of": "2026-12-24", "problem": None},
-            {"iso": "pjm", "projects": None, "as_of": None, "problem": "PJM has no public file"},
+            {"iso": "pjm", "projects": 1, "as_of": "2026-12-24", "problem": None},
         ]
 
     def planned(self, iso="all", **asked):
         plant = {"iso": "pjm", "project": "Big Sun", "technology": "Solar", "capacity_mw": 60.0, "state": "OH"}
-        plant |= {"company": "Sun & Co.", "county": ""}
+        plant |= {"company": "Sun & Co.", "county": "", "plant": 1}
         place = {"status": "Planned", "planned_year": 2028.0, "lat": 40.0, "lon": -83.0, "source": "EIA Form 860M"}
         begun = {"status": "Under construction, more than half done", "planned_year": 2027.0}
-        df = pd.DataFrame([{**plant, **place}, {**plant, **place, **begun, "project": "Small Sun", "capacity_mw": 5.0}])
+        small = {"project": "Small Sun", "capacity_mw": 5.0, "plant": 2}
+        df = pd.DataFrame([{**plant, **place}, {**plant, **place, **begun, **small}])
+        df["plant_mw"] = df["capacity_mw"]
         df["online_date"] = pd.to_datetime(df["planned_year"].astype(int).astype(str) + "-06-01")
         df = df[_fits(df, **asked).fillna(False)]
         return (df if iso == "all" else df[df["iso"] == iso]).reset_index(drop=True)

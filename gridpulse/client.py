@@ -251,6 +251,10 @@ class GridPulse:
             raise NeedsKey(REGIONS[key].label, steps)
         return self.operators[key].prices()
 
+    def silent_markets(self, found: pd.DataFrame) -> list[str]:
+        """The markets that should be in the prices of "all" and aren't, because they didn't answer."""
+        return [market for market in MARKETS if market not in set(found["iso"]) and not self.missing_key(market)]
+
     def day_ahead(self, iso: str = "all") -> pd.DataFrame:
         """
         What the markets settled in advance for every hour of today and, once it is out, of tomorrow, in order of time.
@@ -311,10 +315,13 @@ class GridPulse:
         A source that doesn't answer only costs its own statements, and the last entry says which those are.
         """
 
+        silent = []
+
         def prices() -> list[dict]:
             df = self.lmp("all")
             if df.empty:
                 raise SourceError("The markets", "have published no price")
+            silent.extend(f"prices in {REGIONS[market].place}" for market in self.silent_markets(df))
             return intelligence.from_prices(df)
 
         rules = {
@@ -327,7 +334,7 @@ class GridPulse:
         }
         found, errors = together(rules, INNER + 1)
         signals = [signal for name in rules if name in found for signal in found[name]]
-        return intelligence.rank(signals) + intelligence.not_checked(list(errors))
+        return intelligence.rank(signals) + intelligence.not_checked([*errors, *silent])
 
     # ── Projects waiting to connect ───────────────────────────────────────
 
@@ -339,9 +346,12 @@ class GridPulse:
         status: str | None = None,
         state: str | None = None,
         unclear: bool = False,
+        county: str | None = None,
     ) -> pd.DataFrame:
         """Projects in the grid operators' interconnection queues, largest first. See `QueueClient.summary`."""
-        return self.projects.summary(iso=iso, tech=tech, min_mw=min_mw, status=status, state=state, unclear=unclear)
+        return self.projects.summary(
+            iso=iso, tech=tech, min_mw=min_mw, status=status, state=state, unclear=unclear, county=county
+        )
 
     def queue_stats(self, **filters) -> dict:
         """Totals of the queue by technology, status, planned year, region and state."""

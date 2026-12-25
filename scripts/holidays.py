@@ -1,4 +1,4 @@
-"""What do Thanksgiving, Christmas and seven other days do to demand? Learns it and writes gridpulse/holidays.json.
+"""What do Thanksgiving, Christmas and eight other days do to demand? Learns it and writes gridpulse/holidays.json.
 
     python scripts/holidays.py
 
@@ -143,7 +143,7 @@ def main() -> None:
     print("Error in percent on years the curves had not seen, and the evening's miss with its sign:")
     print(result.groupby(["day", "way"], sort=False)[["error", "evening"]].mean().unstack().round(1).to_string())
     total = result[result["iso"] == "us48"].groupby("way")["error"].mean().round(1)
-    print(f"Lower 48, all nine days: {total['with']}% with the curves, {total['without']}% without")
+    print(f"Lower 48, all ten days: {total['with']}% with the curves, {total['without']}% without")
     text = ",\n".join(f' "{name}": {json.dumps(curve)}' for name, curve in curves.items())
     holidays.STORED.write_text("{\n" + text + "\n}\n")
     measured = {**demand_model.backtest(), "special_days": {way: float(total[way]) for way in ("with", "without")}}

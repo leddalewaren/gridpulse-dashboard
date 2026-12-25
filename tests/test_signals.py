@@ -45,16 +45,16 @@ def test_the_text_has_the_time_on_the_regions_clock_and_the_record():
 
 
 def test_demand_the_operator_did_not_expect():
-    more, less = rules.from_demand(load("pjm", 0.55, 0.5)), rules.from_demand(load("pjm", 0.5, 0.55))
+    more, less = rules.from_demand(load("ercot", 0.55, 0.5)), rules.from_demand(load("ercot", 0.5, 0.55))
     assert (
-        headlines(more) == ["Demand in the Mid-Atlantic (PJM) is 10% higher than its operator expected"]
+        headlines(more) == ["Demand in Texas (ERCOT) is 10% higher than its operator expected"]
         and more[0]["level"] == "warning"
     )
     assert (
-        headlines(less) == ["Demand in the Mid-Atlantic (PJM) is 9% lower than its operator expected"]
+        headlines(less) == ["Demand in Texas (ERCOT) is 9% lower than its operator expected"]
         and less[0]["level"] == "info"
     )
-    assert not rules.from_demand(load("pjm", 0.5, 0.51))
+    assert not rules.from_demand(load("ercot", 0.5, 0.51))
 
 
 def test_forecasts_that_measure_something_else_are_never_compared():
@@ -62,11 +62,26 @@ def test_forecasts_that_measure_something_else_are_never_compared():
     assert not rules.from_demand(load("spp", 0.5, 0.56))
 
 
+def test_a_steady_gap_between_forecast_and_demand_is_no_surprise():
+    """At EIA, the Midwest's forecast is 2% above demand in every usual hour."""
+    assert not rules.from_demand(load("miso", 0.50, 0.53))  # 5.7% below the forecast, and 3.6% beyond what is usual
+    signal = rules.from_demand(load("miso", 0.50, 0.55))[0]
+    assert signal["headline"] == "Demand in the Midwest (MISO) is 7% lower than its operator expected"
+    assert signal["detail"].endswith("a day-ahead forecast of 66.9 GW, which is usually 2.2% above demand.")
+    assert rules.from_demand(load("ercot", 0.5, 0.55))[0]["detail"].endswith("a day-ahead forecast of 50.1 GW.")
+
+
 def test_small_utilities_do_not_fill_the_list():
     assert not rules.from_demand(load("nwmt", 0.99))
 
 
 # ── The days ahead ───────────────────────────────────────────────────────────
+
+
+def test_an_old_reading_is_not_told_as_if_it_were_now():
+    """Eight days after a feed had stopped, demand still "is at 86% of its record"."""
+    old = load("pjm", 0.86, 0.7).assign(datetime=HOUR - pd.Timedelta(hours=4))
+    assert not rules.from_demand(old)
 
 
 def outlook(iso, percent):
@@ -83,6 +98,14 @@ def test_a_busy_hour_ahead():
     assert "in the hour to 4:00 PM EST on Dec 25" in signal["detail"]
 
 
+def test_a_region_that_is_always_busy_does_not_hide_a_cold_day_elsewhere():
+    ahead = pd.concat([outlook("bpa", 86.0), outlook("pjm", 84.0)], ignore_index=True)
+    now = pd.concat([load("bpa", 0.83), load("pjm", 0.55)])
+    assert headlines(rules.from_outlook(ahead, now)) == [
+        "Demand in the Mid-Atlantic (PJM) is likely to reach 84% of its record"
+    ]
+
+
 def test_no_warning_about_what_is_already_there_or_far_from_a_record():
     assert not rules.from_outlook(outlook("isone", 74.0), load("isone", 0.72))
     assert not rules.from_outlook(outlook("isone", 65.0), load("isone", 0.4))
@@ -92,8 +115,10 @@ def test_no_warning_about_what_is_already_there_or_far_from_a_record():
 # ── Prices ───────────────────────────────────────────────────────────────────
 
 
-def zones(iso="miso", when="2026-12-25 02:00", **lmp):
+def zones(iso="miso", when="2026-12-25 02:00", congestion=None, **lmp):
     rows = [{"datetime": pd.Timestamp(when), "zone": zone, "lmp": price} for zone, price in lmp.items()]
+    if congestion:
+        rows = [{**row, "congestion": part} for row, part in zip(rows, congestion, strict=True)]
     return prices.table(rows, iso, "real-time, 5-min")
 
 
@@ -111,11 +136,29 @@ def test_negative_prices_and_split_markets():
     )
     split = rules.from_prices(zones(Minnesota=10.0, Louisiana=36.0))
     assert headlines(split) == ["Full power lines split the Midwest (MISO)"]
-    assert split[0]["detail"] == "Louisiana pays $36.00/MWh, and Minnesota only $10.00."
+    assert split[0]["detail"] == "Louisiana pays $36.00/MWh, and Minnesota only $10.00, at 8:00 PM CST on Dec 24."
 
 
-def test_yesterdays_prices_are_not_news():
+def test_full_lines_are_not_blamed_for_what_has_another_reason():
+    """All of Texas was below zero, and the page said that the lines out of the Panhandle were full."""
+    signal = rules.from_prices(zones("ercot", Panhandle=-12.78, Houston=-5.24))[0]
+    assert signal["headline"] == "Prices below zero in all of Texas (ERCOT)"
+    assert signal["detail"] == (
+        "From −$12.78/MWh in Panhandle to −$5.24 in Houston, at 8:00 PM CST on Dec 24. "
+        "There is more power than the whole market needs."
+    )
+    # New York in June 2025: $1,127 on Long Island and $976 in the north, all of it because of losses on the way
+    far_apart = {"Island": 60.0, "North": 30.0}
+    assert not rules.from_prices(zones("nyiso", congestion=[-0.01, 0.0], **far_apart))
+    assert headlines(rules.from_prices(zones("nyiso", congestion=[-28.0, 0.0], **far_apart))) == [
+        "Full power lines split New York (NYISO)"
+    ]
+    assert not rules.from_prices(zones(Minnesota=-0.01, Louisiana=0.0))  # a cent below zero is no news
+
+
+def test_old_prices_are_not_news():
     assert not rules.from_prices(zones(when="2026-12-24 02:00", A=900.0))
+    assert not rules.from_prices(zones(when="2026-12-25 00:30", A=900.0))  # the page calls these old
 
 
 # ── Generation, gas and weather ──────────────────────────────────────────────
@@ -127,14 +170,19 @@ def test_mostly_renewable_now():
     hydro = generation("bpa", "2026-12-25 01:55", "BPA", WAT=9000, NG=500)  # always so, and no news
     day_old = generation("spp", "2026-12-24 01:55", "EIA hourly", WND=20000, NG=10000)
     assert not rules.from_generation(pd.concat([hydro, day_old]))
+    details = lambda **mix: rules.from_generation(generation("caiso", "2026-12-25 01:55", "CAISO", **mix))[0]["detail"]
+    assert details(SUN=9000, WND=3000, NG=5000).startswith("Mostly solar, 9.0 of 17.0 GW")
+    assert details(LHY=3100, WND=3000, GEO=3000, NG=5000).startswith("Led by large hydro, 3.1 of 14.1 GW")
 
 
 def test_gas_that_moved_and_storage_that_is_low():
-    dates = pd.date_range(end="2026-12-22", periods=6)
-    gas = pd.DataFrame({"date": dates, "price_mmbtu": [3.0, 3.1, 3.2, 3.2, 3.3, 3.45]})
+    dates = pd.to_datetime([f"2026-12-{day}" for day in (11, 14, 15, 16, 17, 22)])  # without trading on some days
+    gas = pd.DataFrame({"date": dates, "price_mmbtu": [2.0, 2.5, 3.0, 3.2, 3.3, 3.45]})
     storage = {"difference_percent": -8.2, "bcf": 3012, "week_ending": "2026-12-18"}
     up, low = rules.from_gas(gas, storage)
-    assert up["headline"] == "Natural gas is 15% dearer than a week before" and "from $3.00" in up["detail"]
+    # Five trading days before was December 11, and that isn't a week
+    assert up["headline"] == "Natural gas is 15% dearer than a week before"
+    assert "from $3.00 on December 15" in up["detail"]
     assert low["headline"] == "Gas in storage is 8% below the five-year average" and low["level"] == "warning"
     assert not rules.from_gas(gas.tail(3), {"difference_percent": 2.0}) and not rules.from_gas(gas.tail(3), {})
 

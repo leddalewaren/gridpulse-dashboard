@@ -25,8 +25,10 @@ class ForecastEngine:
         self._eia, self._market = eia, market
 
     def _all(self) -> pd.DataFrame:
-        """The forecast of all nine series, from each one's last published hour to 48 hours from now."""
-        return _cache.get("all", self._compute)
+        """The forecast of all nine series, from each one's last published hour to 48 hours from when it was made."""
+        df = _cache.get("all", self._compute)
+        # Counted from now, because a stored forecast gets older, above all while the computer sleeps
+        return df.assign(hours_ahead=(df["datetime"] - utc_now()) / pd.Timedelta(hours=1))
 
     def _compute(self) -> pd.DataFrame:
         now = utc_now()
@@ -42,8 +44,8 @@ class ForecastEngine:
             except ValueError:  # a region with too little data is left out
                 continue
             df = pd.DataFrame({"datetime": mw.index, "iso": key, "mw": mw.to_numpy()})
-            df["hours_ahead"] = (df["datetime"] - now) / pd.Timedelta(hours=1)
-            share = df["hours_ahead"].map(lambda ahead, key=key: demand_model.likely_range(key, ahead))
+            ahead = (df["datetime"] - now) / pd.Timedelta(hours=1)
+            share = ahead.map(lambda hours, key=key: demand_model.likely_range(key, hours))
             df["low_mw"], df["high_mw"] = df["mw"] * (1 - share), df["mw"] * (1 + share)
             df["percent_of_record"] = (df["mw"] / region.record_mw * 100).round(1)
             tables.append(df)

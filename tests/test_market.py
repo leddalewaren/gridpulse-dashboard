@@ -10,6 +10,7 @@ import json
 import threading
 from pathlib import Path
 
+import httpx
 import pandas as pd
 import pytest
 
@@ -278,6 +279,14 @@ def test_the_coming_hours_are_from_the_weather_services_blend_and_now_is_not(mar
     asked = [r.url.params for r in web.asked("open-meteo")]
     assert [params.get("models") for params in asked] == ["ncep_nbm_conus", None, None]
     assert "forecast_hours" in asked[0] and "past_days" in asked[1] and "current" in asked[2]
+
+
+def test_the_key_never_follows_a_redirect(web):
+    web.on("api.eia.gov", httpx.Response(302, headers={"location": "https://elsewhere.example/x"}))
+    for ask in (MarketClient("a-key").henry_hub, MarketClient("a-key").gas_storage):
+        with pytest.raises(SourceError, match="error 302"):
+            ask()
+    assert not web.asked("elsewhere.example")
 
 
 def test_the_model_gets_days_back_and_three_days_ahead(market):

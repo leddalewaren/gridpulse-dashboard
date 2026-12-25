@@ -37,6 +37,7 @@ from gridpulse._time import age_hours
 from gridpulse._together import together
 from gridpulse.client import NeedsKey
 from gridpulse.prices import SPP_WEST, comparable
+from gridpulse.queue import no_list
 from gridpulse.regions import EVERYWHERE, MAIN, MARKETS, REGIONS, BadQuestion, region_key
 from gridpulse.states import STATE_PRICES, STATE_REGION
 
@@ -265,7 +266,7 @@ def create_app(
                 "operator_note": f"The operator's own forecast is left out. At EIA it doesn't measure the same thing "
                 f"as the demand here, and the two are {gap:.0f}% apart on average."
                 if gap
-                else None,
+                else demand_model.gap_in_words(key) or None,
                 "forecast": found.get("forecast") if found.get("forecast") is not None else [],
                 "forecast_problem": problems.get("forecast"),
                 "usual_error": demand_model.typical_error(key) if key in (*MAIN, "us48") else None,
@@ -335,7 +336,7 @@ def create_app(
             states = {s: {"region": key, **rows[key]} for s, key in STATE_REGION.items() if key in rows}
         elif layer == "prices":
             df = in_time(lambda: gp.lmp("all"))
-            states = {}
+            states, silent = {}, gp.silent_markets(df)
             for state, (market, zones) in STATE_PRICES.items():
                 here = df[(df["iso"] == market) & (df["zone"].isin(zones) if zones else True)]
                 if len(here):
@@ -349,6 +350,8 @@ def create_app(
                     }
                 elif gp.missing_key(market):
                     states[state] = {"region": market, "price": None, "note": "Needs a free key"}
+                elif market in silent:
+                    states[state] = {"region": market, "price": None, "note": "No answer right now"}
         elif layer == "warnings":
             states = {
                 state: group.drop(columns="state") for state, group in in_time(gp.alerts_by_state).groupby("state")
@@ -363,10 +366,18 @@ def create_app(
             return send({"states": totals.to_dict("index"), "points": df})
         elif layer == "plants":
             df = in_time(gp.projects.planned)
-            columns = ["project", "technology", "capacity_mw", "state", "status", "planned_year", "lat", "lon"]
-            return send(
-                {"points": df[df["capacity_mw"] >= 50][columns], "all": len(df), "source": df["source"].iloc[0]}
+            # One point for all steps of a plant, with the stage of the largest one
+            of_one, begun = [df["plant"], df["technology"]], df["status"].str.startswith(("Under", "Built"))
+            years, partly = df["planned_year"].groupby(of_one), begun.groupby(of_one).transform("any") & ~begun
+            df = df.assign(
+                capacity_mw=df["plant_mw"],
+                planned_year=years.transform("min"),
+                last_year=years.transform("max"),
+                status=df["status"].where(~partly, df["status"] + ". A part is being built"),
             )
+            df = df[df["capacity_mw"] >= 50].drop_duplicates(["plant", "technology"])
+            columns = ["plant", "project", "technology", "capacity_mw", "state", "status", "planned_year", "last_year"]
+            return send({"points": df[[*columns, "lat", "lon"]], "source": df["source"].iloc[0] if len(df) else ""})
         else:
             raise BadQuestion(
                 "Unknown map layer. Choose demand, prices, warnings, power-cost, cooling, data-centers or plants"
@@ -378,9 +389,11 @@ def create_app(
     @app.get("/api/queue")
     def queue(tech: str | None = None, iso: str | None = None):
         df = in_time(lambda: gp.queue(iso=iso, tech=tech))
+        unclear = gp.queue(iso=iso, tech=tech, unclear=True)  # above all in the Midwest, whose list leaves out a lot
         return send(
             {
                 **gp.projects.stats(df),
+                "unclear": {"projects": len(unclear), "total_mw": round(float(unclear["capacity_mw"].sum()))},
                 "largest": df.head(25),
                 "lists": gp.projects.coverage(),
                 "shown": min(25, len(df)),
@@ -395,7 +408,9 @@ def create_app(
         # A cell that starts with one of these would run as a formula in a spreadsheet
         text = df.select_dtypes(exclude="number").columns
         df[text] = df[text].apply(lambda column: column.str.replace(r"^([=+\-@])", r"'\1", regex=True))
-        name = "-".join(["gridpulse-queue", *(part for part in (iso, tech) if part)])
+        silent = [row["iso"] for row in gp.projects.coverage() if row["problem"] and not no_list(row["iso"])]
+        without = ["without", *silent] if silent and region_key(iso) == "all" else []
+        name = "-".join(["gridpulse-queue", *(part for part in (iso, tech) if part), *without])
         headers = {
             "Content-Disposition": f'attachment; filename="{"".join(c for c in name if c.isalnum() or c == "-")}.csv"'
         }
@@ -440,12 +455,16 @@ def create_app(
     seats = threading.BoundedSemaphore(MOST_QUESTIONS)
 
     @app.post("/api/query")
-    def ask(body: dict):
+    def ask(request: Request, body: dict):
         """
         {"question": "...", "history": [{"role": "user" or "assistant", "content": "..."}]}
 
         Returns what `query_engine.answer` returns: answer, tool_calls, check, error.
         """
+        # Another website that is open in the same browser can only send plain text without asking first, and some
+        # versions of FastAPI read that as JSON, too. A question costs money
+        if request.headers.get("content-type", "").split(";")[0].strip().lower() != "application/json":
+            raise BadQuestion("Send the question as application/json")
         if not agent:
             return send({"answer": "", "tool_calls": [], "check": None, "error": AGENT_OFF})
         question = str(body.get("question") or "").strip()

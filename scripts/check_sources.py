@@ -76,7 +76,7 @@ def main() -> int:
     for item in gp.projects.coverage():
         answer = item["problem"] or f"{item['projects']} projects"
         table.add_row(f"{REGIONS[item['iso']].label}: queue", answer, item["as_of"] or "", "")
-        failed += bool(item["problem"]) and item["iso"] != "pjm"  # PJM offers no file, which is known
+        failed += bool(item["problem"])
     Console().print(table)
     return 1 if failed else 0
 

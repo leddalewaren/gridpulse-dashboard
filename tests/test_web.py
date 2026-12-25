@@ -106,7 +106,9 @@ def test_a_region_whose_source_is_silent_is_named(page):
 def test_the_forecast_starts_where_demand_ends_and_misleading_ones_are_left_out(page):
     spp = page().get("/api/demand?iso=spp").json()
     assert spp["operator"] == [] and "10% apart" in spp["operator_note"]
-    assert page().get("/api/demand?iso=ercot").json()["operator"]
+    texas, atlantic = (page().get(f"/api/demand?iso={iso}").json() for iso in ("ercot", "pjm"))
+    assert texas["operator"] and texas["operator_note"] is None
+    assert atlantic["operator"] and "below this demand" in atlantic["operator_note"]  # a steady gap is no miss
 
 
 # ── Trouble ──────────────────────────────────────────────────────────────────
@@ -130,6 +132,12 @@ def test_trouble_has_the_right_status_and_safe_words(page, trouble, status, word
     assert answer.status_code == status and words in answer.json()["error"] and "secret" not in answer.text
 
 
+def test_a_market_that_does_not_answer_says_so_on_the_map(page):
+    """Texas was grey, as if it had no market."""
+    states = page().get("/api/map/prices").json()["states"]
+    assert states["TX"]["note"] == "No answer right now" and states["PA"]["note"] == "Needs a free key"
+
+
 def test_an_unknown_region_or_layer_is_explained(page):
     assert "Choose one region" in page().get("/api/generation?iso=all").json()["error"]
     assert "Unknown map layer" in page().get("/api/map/unicorns").json()["error"]
@@ -146,6 +154,37 @@ def test_the_csv_opens_safely_in_a_spreadsheet(page):
     answer = page().get("/api/queue.csv?tech=solar")
     assert answer.headers["content-disposition"] == 'attachment; filename="gridpulse-queue-solar.csv"'
     assert ",'=J1," in answer.text and "2025-10-08" in answer.text
+
+
+class Silent(Grid):
+    """Texas doesn't answer."""
+
+    def coverage(self):
+        problem = {"projects": 0, "as_of": None, "problem": "ERCOT's queue did not answer in time"}
+        return [{**row, **problem} if row["iso"] == "ercot" else row for row in Grid.coverage(self)]
+
+
+def test_the_name_of_the_csv_says_which_list_is_missing(page):
+    name = lambda address: page(Silent()).get(address).headers["content-disposition"]
+    assert name("/api/queue.csv") == 'attachment; filename="gridpulse-queue-without-ercot.csv"'
+    assert name("/api/queue.csv?iso=miso") == 'attachment; filename="gridpulse-queue-miso.csv"'
+
+
+def test_projects_that_do_not_say_what_they_are_are_counted_apart(page):
+    """ "Solar" had 1,731 projects, and nothing said that 389 more might belong there."""
+    data = page().get("/api/queue?tech=solar").json()
+    assert data["total_projects"] == 2 and data["unclear"] == {"projects": 1, "total_mw": 90}
+    assert page().get("/api/queue").json()["unclear"] == {"projects": 0, "total_mw": 0}
+
+
+def test_a_plant_in_steps_is_one_point_on_the_map(page):
+    class Steps(Grid):
+        def planned(self, **asked):
+            return Grid.planned(self).assign(plant=1, plant_mw=65.0, project="Big Sun")
+
+    (point,) = page(Steps()).get("/api/map/plants").json()["points"]
+    assert (point["capacity_mw"], point["planned_year"], point["last_year"]) == (65, 2027, 2028)
+    assert point["status"] == "Planned. A part is being built"
 
 
 def test_news_has_titles_and_safe_links_only(page, web):
@@ -196,6 +235,13 @@ def test_only_a_few_questions_are_answered_at_the_same_time(page, monkeypatch):
     release.set()
     [thread.join() for thread in threads]
     assert answers == [200] * MOST_QUESTIONS
+
+
+def test_another_website_cannot_ask_at_the_owners_cost(page, monkeypatch):
+    """A page in the same browser may send text without asking first. Some versions of FastAPI read it as JSON."""
+    monkeypatch.setattr(query_engine, "answer", lambda *given: pytest.fail("the agent was asked"))
+    for headers in ({}, {"content-type": "text/plain"}, {"content-type": "application/x-www-form-urlencoded"}):
+        assert page().post("/api/query", content=b'{"question": "Hi?"}', headers=headers).status_code in (400, 422)
 
 
 def test_questions_that_are_empty_or_too_long_are_refused(page):

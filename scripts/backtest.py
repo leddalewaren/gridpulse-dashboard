@@ -6,8 +6,14 @@ It picks moments spread over a year, at all hours of the day. For each one it ma
 from what was known then: demand up to two hours before, and the weather forecast as it was published one
 and two days ahead (Open-Meteo keeps those). One thing is a little too kind: the demand includes corrections
 that EIA made later, because it doesn't keep its first versions. Then it compares with what really happened.
-For scale it does the same for three simple rivals: the same hour yesterday, the same hour last week, and the
-grid operators' own day-ahead forecast from EIA.
+For scale it does the same for three rivals: the same hour yesterday, the same hour last week, and the grid
+operators' own day-ahead forecast from EIA.
+
+The comparison with the operators has two traps. Some forecasts lie above or below EIA's demand all year, often because
+the two don't count the same things. The Midwest's is 2% higher, but by the operator's own count of demand it is right
+on average. Anyone can take out such a gap, so the usual one of the four weeks before each moment is taken out. And
+both sides count only the hours for which there is an operator's forecast. The sum of all of them has gaps, where one of
+them is missing.
 
 The model's settings were chosen on half of the moments. The numbers it writes come from the other half.
 Needs EIA_API_KEY. Takes about five minutes, most of it for reading the weather of 42 cities.
@@ -104,11 +110,13 @@ def replay(job) -> list[dict]:
     ours = demand_model.forecast(known, temps, sun, EVERYWHERE[key].tz, hours[-1])
     back = lambda hour, days: demand.get(hour - days * DAY)
     yesterday = [back(t, int(np.ceil((t - known.index[-1]) / DAY))) for t in hours]
+    usual_gap = (demand / operators)[now - 28 * DAY : now - 2 * HOUR].median()
     rivals = {
         "ours": ours.reindex(hours).to_numpy(),
         "yesterday": np.array(yesterday, float),
         "last_week": demand.reindex(hours - 7 * DAY).to_numpy(),
-        "operators": operators.reindex(hours).to_numpy(),
+        "operators": operators.reindex(hours).to_numpy() * usual_gap,
+        "as_listed": operators.reindex(hours).to_numpy(),
     }
     truth = demand.reindex(hours).to_numpy()
     return [
@@ -142,28 +150,31 @@ def main():
     with ProcessPoolExecutor(min(6, os.cpu_count() or 1)) as pool:
         errors = pd.DataFrame([row for rows in pool.map(replay, jobs, chunksize=10) for row in rows])
 
-    size = (
-        errors[["ours", "yesterday", "last_week", "operators"]].abs().assign(iso=errors["iso"], ahead=errors["ahead"])
-    )
+    ways = ["ours", "yesterday", "last_week", "operators", "as_listed"]
+    size = errors[ways].abs().assign(iso=errors["iso"], ahead=errors["ahead"])
     first, second = size[size["ahead"] <= 24], size[size["ahead"] > 24]
     regions = {}
     for key in SERIES:
         a, b = (df[df["iso"] == key] for df in (first, second))
+        beside = a.dropna(subset=["operators"])
         regions[key] = {
             "error_day_1": round(a["ours"].mean(), 1),
             "error_day_2": round(b["ours"].mean(), 1),
             "range_80_day_1": round(a["ours"].quantile(0.8), 1),
             "range_80_day_2": round(b["ours"].quantile(0.8), 1),
             "bias": round(errors.loc[errors["iso"] == key, "ours"].mean(), 1),
-            # The rivals over the same hours, or the comparison would not be fair
             "yesterday_day_1": round(a["yesterday"].mean(), 1),
             "yesterday_day_2": round(b["yesterday"].mean(), 1),
             "last_week_day_1": round(a["last_week"].mean(), 1),
             "last_week_day_2": round(b["last_week"].mean(), 1),
-            "operators_day_1": round(a["operators"].mean(), 1),
+            # Both over the hours for which there is an operator's forecast, or the comparison would not be fair
+            "operators_day_1": round(beside["operators"].mean(), 1),
+            "error_day_1_beside_operators": round(beside["ours"].mean(), 1),
+            "operators_as_listed_day_1": round(beside["as_listed"].mean(), 1),
         }
     # How far each operator's forecast at EIA is from EIA's demand, hour by hour over the whole year
-    apart = ((operators / demand - 1).abs() * 100)[begin:end].mean().round(1)
+    gap = ((operators / demand - 1) * 100)[begin:end]
+    apart, usual = gap.abs().mean().round(1), gap.median().round(1)
     say = lambda day: f"{day:%b} {day.day}, {day.year}"
     result = {
         "moments": len(moments),
@@ -171,10 +182,12 @@ def main():
         "to": say(moments[-1]),
         "regions": regions,
         "operators_apart": {key: float(apart[key]) for key in EVERYWHERE if key in apart},
+        "operators_usual_gap": {key: float(usual[key]) for key in EVERYWHERE if key in usual},
         "special_days": demand_model.backtest().get("special_days"),  # from scripts/holidays.py
     }
     print(pd.DataFrame(regions).T.to_string())
     print("Operators' forecasts against demand, all regions:", result["operators_apart"])
+    print("Usually above or below it by:", result["operators_usual_gap"])
     if not args.dry_run and not args.tuning_half:
         demand_model.STORED.write_text(json.dumps(result, indent=1) + "\n")
 

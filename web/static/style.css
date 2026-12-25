@@ -548,6 +548,7 @@ select {
 .chart svg {
   display: block;
   overflow: visible;
+  touch-action: pan-y; /* a finger that moves sideways reads the chart, and up or down scrolls the page */
 }
 .chart svg:focus-visible {
   outline-offset: 4px;
@@ -913,6 +914,12 @@ footer {
 .say {
   font-size: 14px;
   line-height: 1.55;
+}
+/* Not in tables, whose columns would shrink to a letter */
+.say.you,
+.say p,
+.say li {
+  overflow-wrap: anywhere;
 }
 .say.you {
   align-self: flex-end;

@@ -157,20 +157,33 @@ def prices(iso, csv):
 @_region
 @click.option("--tech", default=None, help="solar, wind, battery, gas, nuclear, hydro")
 @click.option("--state", default=None, help="Nevada or NV")
+@click.option("--county", default=None, help="A part of its name, such as Finney")
 @click.option("--status", default=None, help="in study, study done, agreement signed, under construction")
 @click.option("--min-mw", default=0.0, show_default=True, type=float)
 @click.option("--stats", is_flag=True, help="Totals only")
 @_csv
-def queue(iso, tech, state, status, min_mw, stats, csv):
+def queue(iso, tech, state, county, status, min_mw, stats, csv):
     """Projects waiting to connect to the grid."""
     with _grid("Downloading the operators' lists (up to 30 seconds)...") as gp:
-        df = gp.queue(iso=iso, tech=tech, min_mw=min_mw, status=status, state=state)
+        asked = dict(iso=iso, tech=tech, min_mw=min_mw, status=status, state=state, county=county)
+        df, unclear = gp.queue(**asked), gp.queue(**asked, unclear=True)
         totals = gp.projects.stats(df)
+        failed = {row["iso"]: row["problem"] for row in gp.projects.coverage() if row["iso"] in URLS and row["problem"]}
+    if region_key(iso) != "all":
+        failed = {}  # the one list that counts here was read
+    for problem in failed.values():  # not among the numbers, where a program would read it as one
+        Console(stderr=True).print(f"[yellow]{problem}, so its projects are missing here.[/yellow]", highlight=False)
+    open_ones = (
+        f"{len(unclear):,} more ({unclear['capacity_mw'].sum() / 1000:,.0f} GW) may belong here too. Their list "
+        "doesn't say enough to tell."
+    )
     if stats and not csv:
         console.print(
             f"\n[bold]{totals.get('total_projects', 0):,}[/bold] projects, "
             f"[bold]{totals.get('total_mw', 0) / 1000:,.0f} GW[/bold]\n"
         )
+        if len(unclear):
+            console.print(open_ones + "\n", style="dim", highlight=False)
         for heading, name in (
             ("Status", "status"),
             ("Technology", "technology"),
@@ -181,7 +194,12 @@ def queue(iso, tech, state, status, min_mw, stats, csv):
             table = Table(title=f"By {heading.lower()}", box=box.SIMPLE)
             for column, side in ((heading, "left"), ("Projects", "right"), ("GW", "right")):
                 table.add_column(column, justify=side)
-            for row in totals[f"by_{name}"][:12]:
+            rows, rest = totals[f"by_{name}"][:12], totals[f"by_{name}"][12:]
+            if rest:
+                rows.append(
+                    {name: "all others", **{key: sum(row[key] for row in rest) for key in ("projects", "total_mw")}}
+                )
+            for row in rows:
                 table.add_row(
                     _label(row[name]) if name == "iso" else row[name],
                     f"{row['projects']:,}",
@@ -212,10 +230,12 @@ def queue(iso, tech, state, status, min_mw, stats, csv):
             text(row.get("queue_date"), 10),
         )
     _show(df, table, csv)
+    if len(unclear) and not csv:
+        console.print(open_ones, style="dim", highlight=False)
     if not csv and region_key(iso) == "all":  # or "nothing found" in Ohio would read like "nothing planned"
         console.print(
-            f"From the lists of {', '.join(_label(key) for key in URLS)}. PJM, Bonneville and the utilities outside "
-            "the markets have no list that GridPulse can read.",
+            f"From the lists of {', '.join(_label(key) for key in URLS if key not in failed)}. GridPulse has no list "
+            "of Bonneville and of the utilities outside the markets.",
             style="dim",
         )
 

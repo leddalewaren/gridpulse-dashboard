@@ -2,6 +2,10 @@
 
 const SVG = "http://www.w3.org/2000/svg";
 
+// A line can end after a minus sign, and then the price below it looks like a gain. The sign that can't be seen
+// (U+2060) keeps the two together
+const tied = (text) => text.replace(/−(?=[$\d])/g, "−\u2060");
+
 // Makes an element. Text always goes in as text, never as HTML, so a project name or a headline from the
 // internet can't smuggle a script into the page. Attributes whose value is null or false are left out.
 function make(node, attributes, children) {
@@ -11,7 +15,8 @@ function make(node, attributes, children) {
     else if (name === "style") Object.entries(value).forEach(([k, v]) => node.style.setProperty(k, v));
     else node.setAttribute(name, value === true ? "" : value);
   }
-  node.append(...children.flat(3).filter((child) => child !== null && child !== undefined && child !== false));
+  const shown = children.flat(3).filter((child) => child !== null && child !== undefined && child !== false);
+  node.append(...shown.map((child) => (typeof child === "string" ? tied(child) : child)));
   return node;
 }
 export const h = (tag, attributes, ...children) => make(document.createElement(tag), attributes, children);
@@ -25,7 +30,9 @@ export function number(value, digits = 0) {
     : value.toLocaleString("en-US", { minimumFractionDigits: digits, maximumFractionDigits: digits });
 }
 export function dollars(value, digits = 2) {
-  return missing(value) ? "–" : `${value < 0 ? "−" : ""}$${number(Math.abs(value), digits)}`;
+  if (missing(value)) return "–";
+  const text = number(Math.abs(value), digits);
+  return tied(`${value < 0 && /[1-9]/.test(text) ? "−" : ""}$${text}`); // no minus before a zero
 }
 // 88,659 MW is easier to read as 88.7 GW
 export const gigawatts = (mw, digits = 1) => (missing(mw) ? "–" : number(mw / 1000, digits));
@@ -55,6 +62,9 @@ export const dayAndClock = (time, tz) =>
     minute: "2-digit",
     timeZoneName: "short",
   });
+// A time of today needs no day, and any other time does
+export const when = (time, tz) =>
+  weekday(time, tz) === weekday(Date.now(), tz) ? clock(time, tz) : dayAndClock(time, tz);
 // "2026-12-22" is a calendar day and must not slip to the day before in American time zones
 export const day = (text, options = { month: "short", day: "numeric" }) =>
   text ? write(`${text.slice(0, 10)}T12:00:00Z`, "UTC", options) : "–";
@@ -66,6 +76,13 @@ export function age(time) {
   if (hours < 48) return `${Math.round(hours)} h ago`;
   return `${Math.round(hours / 24)} days ago`;
 }
+
+// The same as an element. The page keeps counting, also when nothing new comes
+export const ago = (time) => h("span", { "data-since": time }, age(time));
+export const countOn = () =>
+  document.querySelectorAll("[data-since]").forEach((node) => {
+    node.textContent = age(node.dataset.since);
+  });
 
 // "EIA answered with error 503" helps a programmer. A reader wants to know that nothing came, and from whom
 export const plain = (text, instead = "did not send its data") => text.replace(/answered with error \d+/g, instead);

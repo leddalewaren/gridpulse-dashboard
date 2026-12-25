@@ -48,7 +48,7 @@ The page is open to your own computer only. `gridpulse serve --host 0.0.0.0` ope
 | Generation | the operators' own feeds, for the hours before too, except that the Midwest's are from EIA. EIA for the Mid-Atlantic (PJM) and the utilities | minutes, or a day from EIA |
 | Prices | the operators' own feeds | minutes. PJM publishes a day later |
 | Day-ahead prices, which only the agent has | the operators' own files, without PJM | settled the day before, for each hour of today and, from about noon, of tomorrow |
-| Projects waiting to connect | six operators' public queue lists | days to a month |
+| Projects waiting to connect | the seven markets' public queue lists | days to a month |
 | Planned plants, retail prices, gas | EIA | days to two months |
 | Weather and warnings | Open-Meteo and the National Weather Service. Tonight and tomorrow come from the Service's blend of models | minutes |
 
@@ -60,11 +60,15 @@ The national total is EIA's sum of all utilities, corrected by the same amounts.
 
 ## The demand forecast
 
-EIA publishes the grid operators' own forecasts, but only until midnight. GridPulse makes its own for the next 48 hours, for the whole country and eight regions. It's a regression on the last 56 days: hour of the day, kind of day, and the temperature and sunlight in 42 cities. It is refitted every time from the newest data. Thanksgiving, Christmas and seven other days follow curves learned from the past eight years.
+EIA publishes the grid operators' own forecasts, but only until midnight. GridPulse makes its own for the next 48 hours, for the whole country and eight regions. It's a regression on the last 56 days: hour of the day, kind of day, and the temperature and sunlight in 42 cities. It is refitted every time from the newest data. Thanksgiving, Christmas and eight other days follow curves learned from the past eight years.
 
-`scripts/backtest.py` replays the past year with what was known at each moment, weather forecasts included. For the whole country the forecast was off by 1.9% on average for the first 24 hours. The operators' own, added up, were off by 2.1%, and "same as yesterday" by 3.5%. In the Midwest GridPulse did better than the operator (1.9% against 2.6%), in Texas worse (2.4% against 1.8%). The hardest region is New England, with 4.1%.
+`scripts/backtest.py` replays the past year with what was known at each moment, weather forecasts included. For the whole country the forecast was off by 1.9% on average for the first 24 hours, and "same as yesterday" by 3.5%. The hardest region is New England, with 4.1%.
 
-`scripts/holidays.py` learns the special days and tests them on years it hasn't seen. On those days, the error for the whole country fell from 3.3% to 2.3%.
+The grid operators' own forecasts are better. Added up, they were off by 0.9%, against 2.0% for GridPulse over the same hours, and they win in all seven regions where the two can be compared. What GridPulse adds is the time after midnight, where theirs end.
+
+That comparison has a trap. Some operators' forecasts are above or below EIA's demand in every usual hour, often because the two don't count the same things. The Midwest's is about 2% higher, though by the operator's own count it is right on average. The script takes such a steady gap out, and the page and the agent mention it.
+
+`scripts/holidays.py` learns the special days and tests them on years it hasn't seen. On those days, the error for the whole country fell from 3.6% to 2.5%, with the weather as it turned out.
 
 ## The agent
 
@@ -95,7 +99,7 @@ After each answer, code compares the figures in it with the tool results. A figu
 | `gridpulse/_http.py`, `_cache.py` | One way to ask every source: three tries, then a clear error. The last good copy stays for a while if a source goes down. |
 | `gridpulse/eia.py` | Federal demand, forecasts and generation. |
 | `gridpulse/caiso.py`, `nyiso.py`, `pjm.py`, ... | One client for each grid operator. |
-| `gridpulse/queue.py` | Turns six different queue lists into one table, and reads the federal list of planned plants. |
+| `gridpulse/queue.py` | Turns seven different queue lists into one table, and reads the federal list of planned plants. |
 | `gridpulse/regions.py` | Names, clocks and record demand of every region, in one place. |
 | `gridpulse/client.py` | The `GridPulse` object. The page, the command line and the agent all go through it. |
 | `gridpulse/demand_model.py`, `holidays.py` | The demand forecast. Its measured error is in `backtest.json`. |
@@ -107,6 +111,5 @@ After each answer, code compares the figures in it with the tool results. A figu
 
 ## What I'd fix next
 
-- PJM's queue is missing, because PJM offers no file that a program can download.
-- New England's forecast has the largest error, probably because so much solar power there sits on roofs, where no meter tells the operator how much it makes.
+- The demand forecast isn't as good as the grid operators' own. New England's has the largest error, probably because so much solar power there sits on roofs, where no meter tells the operator how much it makes.
 - The check on the agent's answers looks at figures. It misses some, and it doesn't notice a wrong explanation around a right number. Most mistakes that are left are of that kind.

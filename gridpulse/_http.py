@@ -53,12 +53,19 @@ class RetryClient:
         )
 
     def get(self, url: str, **kwargs) -> httpx.Response:
+        return self._ask("GET", url, **kwargs)
+
+    def post(self, url: str, **kwargs) -> httpx.Response:
+        """For a source that has its data behind a form. Asking twice must not change anything there."""
+        return self._ask("POST", url, **kwargs)
+
+    def _ask(self, way: str, url: str, **kwargs) -> httpx.Response:
         source = self._source or urlsplit(url).hostname or "The source"
         started = time.monotonic()
         for attempt in range(TRIES):
             response = None
             try:
-                response = self._client.get(url, **kwargs)
+                response = self._client.request(way, url, **kwargs)
             except httpx.TimeoutException:
                 error = SourceError(source, "did not answer in time")
             except httpx.TransportError:

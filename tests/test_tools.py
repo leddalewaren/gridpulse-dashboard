@@ -57,9 +57,14 @@ def test_sunlight_is_a_real_reading_now(use):
 
 
 def test_an_empty_queue_search_does_not_read_like_all_is_well(use):
-    result = use("get_interconnection_queue", tech="nuclear")["asked_to_connect"]
+
+    class Silent(Grid):
+        def coverage(self):
+            return [{**row, "problem": f"{row['iso']} is down"} for row in Grid.coverage(self)]
+
+    result = use("get_interconnection_queue", Silent(), tech="nuclear")["asked_to_connect"]
     assert result["projects_found"] == 0 and "were not searched" in result["notes"]
-    assert {"region": "PJM", "problem": "PJM has no public file"} in result["lists_searched"]
+    assert result["lists_searched"][-1]["region"] == "PJM" and result["lists_searched"][-1]["problem"] == "pjm is down"
     # Another region's list has another date, and one question about Texas got the wrong one
     lists = use("get_interconnection_queue", iso="ercot")["asked_to_connect"]["lists_searched"]
     assert lists == [{"region": "ERCOT", "projects": 1, "as_of": "2026-12-01"}]
@@ -71,6 +76,14 @@ def test_projects_in_a_state_are_counted(use):
     assert (result["projects_found"], result["total_gw"]) == (1, 0.15)
     assert "A large part of Nevada is served by NV Energy" in result["notes"] and "cannot_tell" not in result
     assert "whole project" in result["notes"]  # 150 MW is the solar farm with its battery
+
+
+def test_the_agent_can_ask_for_a_county(use):
+    result = use("get_interconnection_queue", state="IA", county="Muscatine")
+    assert result["searched_for"] == {"iso": "all", "state": "IA", "county": "Muscatine"}
+    assert result["asked_to_connect"]["projects_found"] == 0
+    assert result["asked_to_connect"]["cannot_tell"]["projects"] == 2  # the made-up lists name no county
+    assert "county" in use("get_interconnection_queue")["asked_to_connect"]["largest"]["columns"]
 
 
 def test_signed_agreements_are_counted_by_year(use):
@@ -106,11 +119,12 @@ def test_a_region_is_not_taken_for_a_state(use):
 
 
 def test_a_region_without_a_list_still_has_its_planned_plants(use):
-    """The agent used to say it had nothing on new plants in PJM."""
-    result = use("get_interconnection_queue", iso="PJM", min_mw=50)
-    assert "no file that a program can download" in result["asked_to_connect"]["problem"]
-    assert result["planned_or_being_built"]["plants_found"] == 1
-    assert result["searched_for"].items() >= {"iso": "pjm", "min_mw": 50}.items()  # or "over 50 MW" counts as made up
+    """The agent used to say it had nothing on new plants in PJM, whose list was missing for a while."""
+    result = use("get_interconnection_queue", iso="BPA", min_mw=50)
+    assert "Bonneville's queue is not included" in result["asked_to_connect"]["problem"]
+    assert result["planned_or_being_built"]["plants_found"] == 0
+    assert result["searched_for"].items() >= {"iso": "bpa", "min_mw": 50}.items()  # or "over 50 MW" counts as made up
+    assert use("get_interconnection_queue", iso="PJM")["planned_or_being_built"]["plants_found"] == 2
 
 
 def test_plants_that_are_not_begun_fill_the_list_when_few_are(use):
@@ -118,12 +132,34 @@ def test_plants_that_are_not_begun_fill_the_list_when_few_are(use):
 
     class Many(Grid):
         def planned(self, **asked):
-            return pd.concat([Grid.planned(self)] + [Grid.planned(self).head(1)] * 40, ignore_index=True)
+            more = [Grid.planned(self).head(1).assign(plant=number) for number in range(3, 43)]
+            return pd.concat([Grid.planned(self), *more], ignore_index=True)
 
     built = use("get_interconnection_queue", Many())["planned_or_being_built"]
     begun, others = listed(built["largest_being_built"]), listed(built["largest_not_begun"])
     assert (built["plants_found"], len(begun), len(others), built["smaller_ones_not_listed"]) == (42, 1, 34, 7)
     assert others[0]["company"] == "Sun & Co." and others[0]["county"] is None
+
+
+def test_a_plant_that_comes_in_steps(use):
+    """Project Matador was put into 2028 with all of its 11.7 GW, and 8.8 of them are due in 2030."""
+
+    class Steps(Grid):
+        def planned(self, **asked):
+            df = Grid.planned(self).assign(plant=1, plant_mw=65.0, project="Big Sun")
+            return pd.concat([df, df.head(1).assign(technology="Battery", capacity_mw=9.0, plant_mw=9.0)])
+
+    built = use("get_interconnection_queue", Steps())["planned_or_being_built"]
+    assert built["plants_found"] == 1 and built["total_gw"] == 0.074
+    assert built["by_planned_year"] == [
+        {"year": "2027", "plants": 1, "gw": 0.005},
+        {"year": "2028", "plants": 1, "gw": 0.069},
+    ]
+    steps = listed(built["these_plants_come_in_steps_with_a_row_for_each_year_and_stage"])
+    assert steps == [{"plant": "Big Sun", "technology": "Solar", "all_steps_mw": 65.0}]
+    assert not [
+        name for name in use("get_interconnection_queue")["planned_or_being_built"] if name.startswith("these_plants")
+    ]
 
 
 def test_projects_whose_list_leaves_out_the_answer_are_named(use):
@@ -176,10 +212,20 @@ def test_the_gap_to_the_forecast_is_worked_out(use):
         "hours_compared": 3,
         "average_miss_mw": 1060,
         "average_miss_percent_of_demand": 1.12,
+        "average_miss_percent_without_the_usual_gap": 0.49,  # at EIA, PJM's forecast is always 1.6% below demand
         "demand_was_above_it_by_mw_on_average": 1060,  # 94,660 on average, and 93,600 expected
         "demand_was_above_it_by_percent_on_average": 1.1,  # a small model once divided by the demand instead
         "hours_with_demand_above_it": 3,
     }
+
+
+def test_a_steady_gap_to_the_forecast_is_explained(use):
+    """The Midwest's operator had missed by 0.7%, and the agent said 4%, because EIA counts less demand there."""
+    pjm, texas = (use("get_demand", iso=iso) for iso in ("pjm", "ercot"))
+    assert "1.6% below this demand" in pjm["notes"] and "Only what goes beyond it is a surprise" in pjm["notes"]
+    assert pjm["newest"]["above_forecast_percent_beyond_the_usual_gap"] == -0.4
+    assert "usual hour" not in texas["notes"] and "beyond" not in str(texas["newest"])
+    assert "beyond_the_usual_gap" in use("get_demand", iso="all")["notes"]
 
 
 def test_misses_in_both_directions_do_not_cancel_out(use):
@@ -289,6 +335,17 @@ def test_a_day_of_last_year_beside_now(use):
     beside = r["newest_reading_beside_the_same_hour_that_day"]  # 7 PM, the 19th hour of the day
     assert (beside["time"], beside["newest_mw"], beside["that_day_mw"]) == ("7:00 PM CST on Dec 24", 57885, 41800)
     assert (beside["newest_is_higher_by_mw"], beside["newest_is_higher_by_percent"]) == (16085, 38.5)
+    # Midnight to 7 PM on both days. The agent once added up last Christmas by itself, 14 numbers in the answer
+    assert r["newest_day_so_far_beside_the_same_hours_that_day"] == {
+        "newest_day": "Thursday, December 24",
+        "until": "7:00 PM CST",
+        "hours_compared": 19,
+        "newest_day_gwh": 1082.7,
+        "that_day_gwh": 777.1,
+        "newest_day_is_higher_by_percent": 39.3,
+    }
+    same_day = use("get_demand", grid, iso="ercot", day="2026-12-24")
+    assert not [name for name in same_day if name.startswith("newest_day_so_far")]
     off = r["operator_forecast_was_off"]  # the agent once added up 24 gaps by itself
     assert (off["hours_compared"], off["average_miss_mw"], off["hours_with_demand_above_it"]) == (24, 608, 13)
 
@@ -557,6 +614,7 @@ def test_a_forecast_that_is_not_out_yet_is_no_reason_to_give_up(use):
     assert rows["PJM"] == {
         "above_forecast_mw": 860,
         "above_forecast_percent": 0.9,
+        "above_forecast_percent_beyond_the_usual_gap": -0.7,
         "in_the_hour_ending": "5:00 PM EST on Dec 24",
     }
     assert rows["ERCOT"] == "no forecast for the last 24 hours"
@@ -574,6 +632,7 @@ def test_a_state_has_a_price_a_bill_and_a_year_of_power(use):
         made = state["power_plants"]
         assert made["months"] == "November 2025 to October 2026" and made["twh"] == 95.0
         assert made["percent_by_fuel"] == {"Wind": 47.4, "Natural Gas": 45.3, "Coal": 7.4}
+        assert made["wind_and_solar_percent"] == 47.4
     everywhere = use("get_state_profile")
     assert everywhere["age"] == "from October 2026" and "price" not in everywhere
     assert list(everywhere["most_expensive_cents_per_kwh"])[0] == "Hawaii"
@@ -600,6 +659,7 @@ def test_is_the_grid_getting_greener(use):
     assert [row["year"] for row in years] == [2005, 2010, 2015, 2020, 2021, 2022, 2023, 2024, 2025]
     assert (years[0]["coal_percent"], years[0]["wind_percent"], years[0]["renewable_percent"]) == (10.1, 89.9, 89.9)
     assert years[-1]["coal_percent"] < years[0]["coal_percent"] and years[-1]["nuclear_percent"] == 0
+    assert all(row["wind_and_solar_percent"] == row["wind_percent"] for row in years)  # no solar in this one
 
     class Silent(Grid):
         def generation_by_year(self, state):
@@ -678,7 +738,7 @@ def test_prices_bring_the_gas_price_with_its_day(use):
     assert use("get_lmp", iso="all")["natural_gas"] == {
         "henry_hub_usd_per_mmbtu": 2.70,
         "day": "2026-12-22",
-        "age": "a daily price, 3 days old",
+        "age": "a daily price, 2 days old",  # it is still December 24 in the East
     }
 
 
@@ -873,7 +933,7 @@ def test_each_state_has_its_own_warning(use, monkeypatch):
     )
     table[["begins", "until"]] = table[["begins", "until"]].apply(pd.to_datetime)
     monkeypatch.setattr(Grid, "alerts_by_state", lambda self: table)
-    (warning,) = use("get_weather")["weather_warnings"]
+    (warning,) = use("get_weather")["weather_warnings_without_floods_and_advisories"]
     assert warning == {
         "warning": "Winter Storm Warning",
         "why_it_matters": "snow",
@@ -913,7 +973,7 @@ def test_no_warnings_says_which_ones_were_looked_for(use, monkeypatch):
     nothing = Grid().alerts_by_state().iloc[:0]
     monkeypatch.setattr(Grid, "alerts_by_state", lambda self: nothing)
     result = use("get_weather")
-    assert result["weather_warnings"] == []
+    assert result["weather_warnings_without_floods_and_advisories"] == []
     assert all(event.rsplit(" ", 1)[0].lower() in result["warnings_cover"] for event in EVENTS)
     assert "Floods, advisories, Alaska and Hawaii are not in here" in result["warnings_cover"]
 

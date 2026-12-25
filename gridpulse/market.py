@@ -69,7 +69,8 @@ EVERY = [(key, city) for key, cities in CITIES.items() for city in cities]
 
 class MarketClient:
     def __init__(self, eia_api_key: str):
-        self._eia = RetryClient(20, source="EIA", headers={"X-Api-Key": eia_api_key})
+        # The key is in the headers, and a redirect would take it along to any address
+        self._eia = RetryClient(20, source="EIA", headers={"X-Api-Key": eia_api_key}, follow_redirects=False)
         self._sky = RetryClient(20, source="Open-Meteo")
 
     # ── Natural gas ───────────────────────────────────────────────────────
