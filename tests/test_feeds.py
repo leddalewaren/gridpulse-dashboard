@@ -285,6 +285,7 @@ AUCTIONS = {
     "spp": Auction(SPPClient, "da-lmp-by-settlement-location", sample("spp_day_ahead.csv"), 404),
 }
 CHRISTMAS = dt.date(2026, 12, 25)
+# Real days as well. Texas's autumn day is from 2024, because its pages for that day in 2025 and 2026 stayed empty
 CLOCK_CHANGES = json.loads(sample("day_ahead_clock_changes.json"))
 
 
