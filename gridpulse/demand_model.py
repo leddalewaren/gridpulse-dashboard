@@ -165,9 +165,10 @@ def usual_gap(region: str) -> float:
     By how many percent the operator's forecast lies above EIA's demand in a usual hour. Below zero, it lies under it.
     0 means less than 1%, which says nothing.
 
-    Such a steady gap is no bad forecast. The Midwest's is about 2%, because its operator counts 2% more demand than
-    EIA does. By that count its forecast is right on average, and off by 1.4% (eleven days between January and
-    December 2026, from the operator's own reports).
+    Such a steady gap is easy to take out, and it says little about a forecast. The Midwest's is about 2%, because its
+    operator counts 2% more demand than EIA does. By that count the forecast is right on average, and off by 1.4%
+    (eleven days between January and December 2026, from the operator's own reports). New York's is -2%, by its own
+    count, too. It may leave out what gets lost in the lines.
     """
     gap = backtest().get("operators_usual_gap", {}).get(region, 0.0)
     return gap if abs(gap) >= 1 else 0.0
@@ -179,8 +180,8 @@ def gap_in_words(region: str) -> str:
     if not gap or operator_gap(region):
         return ""
     return (
-        f"In a usual hour the operator's forecast is {abs(gap)}% {'above' if gap > 0 else 'below'} this demand, "
-        "because EIA doesn't count the two in quite the same way. Only what goes beyond that is a miss."
+        f"In a usual hour the operator's forecast is {abs(gap)}% {'above' if gap > 0 else 'below'} this demand. That "
+        "can be a matter of what each number counts. Only what goes beyond it is a surprise."
     )
 
 

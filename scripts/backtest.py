@@ -9,10 +9,11 @@ that EIA made later, because it doesn't keep its first versions. Then it compare
 For scale it does the same for three rivals: the same hour yesterday, the same hour last week, and the grid
 operators' own day-ahead forecast from EIA.
 
-The comparison with the operators has two traps. For some of them, EIA's demand and forecast don't measure quite the
-same thing: the Midwest's forecast lies 2% above EIA's demand all year, but by the operator's own count of demand it is
-right on average. So the usual gap of the four weeks before each moment is taken out. And both sides count only the
-hours for which there is an operator's forecast. The sum of all of them has gaps, where one of them is missing.
+The comparison with the operators has two traps. Some forecasts lie above or below EIA's demand all year, often because
+the two don't count the same things. The Midwest's is 2% higher, but by the operator's own count of demand it is right
+on average. Anyone can take out such a gap, so the usual one of the four weeks before each moment is taken out. And
+both sides count only the hours for which there is an operator's forecast. The sum of all of them has gaps, where one of
+them is missing.
 
 The model's settings were chosen on half of the moments. The numbers it writes come from the other half.
 Needs EIA_API_KEY. Takes about five minutes, most of it for reading the weather of 42 cities.

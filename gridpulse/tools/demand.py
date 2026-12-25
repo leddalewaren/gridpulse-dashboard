@@ -452,8 +452,8 @@ def _demand_everywhere(gp: GridPulse) -> dict:
         "to only about 88% of it. For the whole country over hours or days ask for 'us48'. The record is "
         f"{_RECORD}. BPA is not the whole Northwest: Seattle, Tacoma, Portland and Spokane are not in it. This is "
         "demand now, with no average for the season to "
-        "compare it with. Where a region has a value beyond_the_usual_gap, EIA doesn't count its demand and its "
-        f"operator's forecast in quite the same way, and only that value shows a miss. {_SOURCE['all']}",
+        "compare it with. Where a region has a value beyond_the_usual_gap, its operator's forecast is above or below "
+        f"this demand in every usual hour, and only that value shows a surprise. {_SOURCE['all']}",
     }
 
 

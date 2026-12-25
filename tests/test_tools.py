@@ -208,7 +208,7 @@ def test_the_gap_to_the_forecast_is_worked_out(use):
 def test_a_steady_gap_to_the_forecast_is_explained(use):
     """The Midwest's operator had missed by 0.7%, and the agent said 4%, because EIA counts less demand there."""
     pjm, texas = (use("get_demand", iso=iso) for iso in ("pjm", "ercot"))
-    assert "1.6% below this demand" in pjm["notes"] and "Only what goes beyond that is a miss" in pjm["notes"]
+    assert "1.6% below this demand" in pjm["notes"] and "Only what goes beyond it is a surprise" in pjm["notes"]
     assert pjm["newest"]["above_forecast_percent_beyond_the_usual_gap"] == -0.4
     assert "usual hour" not in texas["notes"] and "beyond" not in str(texas["newest"])
     assert "beyond_the_usual_gap" in use("get_demand", iso="all")["notes"]

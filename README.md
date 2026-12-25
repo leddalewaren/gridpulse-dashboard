@@ -66,7 +66,7 @@ EIA publishes the grid operators' own forecasts, but only until midnight. GridPu
 
 The grid operators' own forecasts are better. Added up, they were off by 0.9%, against 2.0% for GridPulse over the same hours, and they win in all seven regions where the two can be compared. What GridPulse adds is the time after midnight, where theirs end.
 
-That comparison has a trap. EIA doesn't count an operator's demand and its forecast in quite the same way. The Midwest's forecast is about 2% above EIA's demand in a usual hour, though by the operator's own count it is right on average. The script takes such a steady gap out, and the page and the agent mention it.
+That comparison has a trap. Some operators' forecasts are above or below EIA's demand in every usual hour, often because the two don't count the same things. The Midwest's is about 2% higher, though by the operator's own count it is right on average. The script takes such a steady gap out, and the page and the agent mention it.
 
 `scripts/holidays.py` learns the special days and tests them on years it hasn't seen. On those days, the error for the whole country fell from 3.6% to 2.5%, with the weather as it turned out.
 
