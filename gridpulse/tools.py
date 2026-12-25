@@ -37,6 +37,7 @@ LIVE = 2  # hours. An older reading doesn't belong in a ranking of now
 HOUR = pd.Timedelta(hours=1)
 FIRST_DAY = dt.date(2019, 1, 1)  # of EIA's hourly demand
 PRICE_PARTS = ("energy", "congestion", "loss", "greenhouse_gas")
+MAIN_FUELS = ("Coal", "Natural Gas", "Nuclear", "Hydro", "Wind", "Solar")
 _REGION = (
     "caiso (California), ercot (Texas), miso (Midwest), pjm (Mid-Atlantic to Chicago), nyiso (New York), isone (New "
     "England), spp (Great Plains) or bpa (Bonneville, federal power in the Northwest, without Seattle and Portland)"
@@ -119,17 +120,20 @@ DEFINITIONS = [
     {
         "name": "get_state_profile",
         "description": (
-            "One state over the last 12 months on file, about two months old: what customers pay per kWh, the average "
-            "monthly bill and use, how that compares with the other states and with a year before, and what the "
-            "state's power plants ran on, in TWh and percent. The right tool for questions about bills, moving to "
-            "another state, 'how green is my state' and 'where does Ohio's power come from'. Without a state: the "
-            "most expensive and the cheapest ones. This is the price on people's bills. The wholesale price in get_lmp "
-            "is something else."
+            "One state, or the whole country with 'US', over the last 12 months on file, about two months old: what "
+            "customers pay per kWh, the average monthly bill and use, how that compares with the other states and with "
+            "a year before, and what the power plants ran on, in TWh and percent, also in earlier years since 2005. "
+            "The right tool for questions about bills, moving to another state, 'is the grid getting greener' and "
+            "'where does Ohio's power come from'. Without a state: the most expensive and the cheapest ones. This is "
+            "the price on people's bills. The wholesale price in get_lmp is something else."
         ),
         "input_schema": {
             "type": "object",
             "properties": {
-                "state": {"type": "string", "description": "A state, such as 'OH'. Leave out to compare all states."},
+                "state": {
+                    "type": "string",
+                    "description": "A state, such as 'OH', or 'US'. Leave out to compare all states",
+                },
                 "sector": {
                     "type": "string",
                     "description": "Whose price: residential (default), commercial, industrial or all sectors",
@@ -439,6 +443,7 @@ def _past_day(gp: GridPulse, key: str, day) -> dict:
         "region": region.name,
         **({"covers": _COVERS[key]} if key in _COVERS else {}),
         "past_day": {"date": date_text, **({"holiday": special} if special else {}), **whole},
+        "operator_forecast_was_off": _forecast_error(demand, planned),
         "hourly_mw": _table(
             [
                 {
@@ -948,7 +953,10 @@ def _state(gp: GridPulse, state=None, sector="residential") -> dict:
     result = {"age": f"from {pd.Period(month):%B %Y}", "sector": sector}
     if state:
         word = state.strip().lower()  # Hawaii and Alaska have prices too, and `state_code` doesn't know them
-        found = df[(df["state"].str.lower() == word) | (df["state_name"].str.lower() == word)]
+        if word in ("us", "usa", "united states", "us48"):
+            found = gp.retail_prices(sector, nation=True)
+        else:
+            found = df[(df["state"].str.lower() == word) | (df["state_name"].str.lower() == word)]
         if found.empty:
             raise BadQuestion(f"Unknown state '{state}'. Write it as 'OH' or 'Ohio'")
         row = found.iloc[0]
@@ -968,7 +976,8 @@ def _state(gp: GridPulse, state=None, sector="residential") -> dict:
                 "states_with_a_higher_bill": more_than("bill_usd_month"),
                 "over": "the newest 12 months",
             },
-            "power_plants_in_the_state": _made_in(gp, row["state"]),
+            "power_plants": _made_in(gp, row["state"]),
+            "power_plants_by_year": _by_year(gp, row["state"]),
         }
     else:
         by_bill = df.dropna(subset=["bill_usd_month"]).sort_values("bill_usd_month", ascending=False)
@@ -1004,6 +1013,30 @@ def _made_in(gp: GridPulse, state: str) -> dict | str:
         "carbon_free_percent": sums["carbon_free_pct"],
         "without": "solar panels on roofs",
     }
+
+
+def _by_year(gp: GridPulse, state: str) -> dict | list | str:
+    """The mix every five years and in the last five. "Is it getting greener?" has no answer in a single year."""
+    try:
+        df = gp.generation_by_year(state)
+    except RuntimeError:
+        return "missing right now"
+    rows = []
+    for year, made in df.groupby(df["datetime"].dt.year):
+        if year % 5 and year <= df["datetime"].dt.year.max() - 5:
+            continue
+        sums, by_fuel = fuels.shares(made).iloc[0], made.groupby("fuel")["mwh"].sum()
+        share = lambda fuel, sums=sums, by_fuel=by_fuel: _round(by_fuel.get(fuel, 0) / sums["total_mwh"] * 100, 1)
+        rows.append(
+            {
+                "year": int(year),
+                "twh": _round(sums["total_mwh"] / 1e6, 1),
+                "renewable_percent": sums["renewable_pct"],
+                "carbon_free_percent": sums["carbon_free_pct"],
+                **{f"{name.lower().replace(' ', '_')}_percent": share(name) for name in MAIN_FUELS},
+            }
+        )
+    return _table(rows)
 
 
 def _gw(mw: float) -> float:

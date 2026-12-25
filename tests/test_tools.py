@@ -254,6 +254,8 @@ def test_a_day_of_last_year_beside_now(use):
     beside = r["newest_reading_beside_the_same_hour_that_day"]  # 7 PM, the 19th hour of the day
     assert (beside["time"], beside["newest_mw"], beside["that_day_mw"]) == ("7:00 PM CST on Dec 24", 57885, 41800)
     assert (beside["newest_is_higher_by_mw"], beside["newest_is_higher_by_percent"]) == (16085, 38.5)
+    off = r["operator_forecast_was_off"]  # the agent once added up 24 gaps by itself
+    assert (off["hours_compared"], off["average_miss_mw"], off["hours_with_demand_above_it"]) == (24, 608, 13)
 
 
 @pytest.mark.parametrize(("day", "hours"), [("2026-03-08", 23), ("2026-11-01", 25), ("2026-06-10", 24)])
@@ -474,7 +476,7 @@ def test_a_state_has_a_price_a_bill_and_a_year_of_power(use):
         assert state["price"]["cents_per_kwh"] == 14.7 and state["price"]["states_with_a_higher_price"] == 3
         customer = state["average_customer_per_month"]
         assert (customer["bill_usd"], customer["use_kwh"], customer["states_with_a_higher_bill"]) == (154, 1107, 2)
-        made = state["power_plants_in_the_state"]
+        made = state["power_plants"]
         assert made["months"] == "November 2025 to October 2026" and made["twh"] == 95.0
         assert made["percent_by_fuel"] == {"Wind": 47.4, "Natural Gas": 45.3, "Coal": 7.4}
     everywhere = use("get_state_profile")
@@ -491,8 +493,24 @@ def test_a_state_keeps_its_price_when_the_plants_are_missing(use):
             raise SourceError("EIA", "did not answer in time")
 
     state = use("get_state_profile", Silent(), state="OK")
-    assert state["price"]["cents_per_kwh"] == 14.7 and state["power_plants_in_the_state"] == "missing right now"
-    assert use("get_state_profile", state="HI")["power_plants_in_the_state"] == "missing right now"
+    assert state["price"]["cents_per_kwh"] == 14.7 and state["power_plants"] == "missing right now"
+    assert use("get_state_profile", state="HI")["power_plants"] == "missing right now"
+
+
+def test_is_the_grid_getting_greener(use):
+    """There was one year, so nobody could tell."""
+    nation = use("get_state_profile", state="US")
+    assert nation["state"] == "United States" and nation["price"]["cents_per_kwh"] == 18.64
+    years = listed(nation["power_plants_by_year"])
+    assert [row["year"] for row in years] == [2005, 2010, 2015, 2020, 2021, 2022, 2023, 2024, 2025]
+    assert (years[0]["coal_percent"], years[0]["wind_percent"], years[0]["renewable_percent"]) == (10.1, 89.9, 89.9)
+    assert years[-1]["coal_percent"] < years[0]["coal_percent"] and years[-1]["nuclear_percent"] == 0
+
+    class Silent(Grid):
+        def generation_by_year(self, state):
+            raise SourceError("EIA", "did not answer in time")
+
+    assert use("get_state_profile", Silent(), state="OK")["power_plants_by_year"] == "missing right now"
 
 
 def test_which_region_is_closest_to_its_record(use):

@@ -545,8 +545,9 @@ def _follows_from(figure: Figure, known: list[Figure]) -> bool:
     if any(_alike(figure, other) and _same(figure, other) for other in known) or _is_from_a_table(figure, known):
         return True
     others = [other for other in known if abs(other.place - figure.place) < CLOSE_BY]
-    if figure.energy:  # 53.6 GW all day long are about 1,300 GWh
-        if any(_is(figure, 24 * o.value, 24 * o.slack) for o in others if o.kind == "power" and not o.energy):
+    if figure.energy:  # 53.6 GW all day long are about 1,300 GWh, and 100 MW all year 876,000 MWh
+        power = [other for other in others if other.kind == "power" and not other.energy]
+        if any(_is(figure, hours * o.value, hours * o.slack) for o in power for hours in (24, 8760)):
             return True
     for first in others:
         for second in others:

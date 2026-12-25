@@ -420,8 +420,9 @@ def test_state_prices_skip_totals_and_compare_with_the_year_before(web, clock_at
     ]
     rows.append({"period": "2026-10", "stateid": "HI", "stateDescription": "Hawaii", "price": None})
     web.on("retail-sales", {"response": {"total": str(len(rows)), "data": rows}})
-    df = EIAClient(KEY).state_retail_prices("Industrial")
-    assert df.to_dict("records") == [
+    df = EIAClient(KEY).state_retail_prices("Industrial").set_index("state", drop=False)
+    assert list(df.index) == ["OR", "US"] and df["state_name"]["US"] == "United States"  # "NEW" is New England
+    assert df.loc[["OR"]].to_dict("records") == [
         {
             "state": "OR",
             "state_name": "Oregon",
@@ -449,8 +450,27 @@ def test_a_year_of_power_in_each_state(web, clock_at):
     web.on("electric-power-operational-data", {"response": {"total": str(len(rows)), "data": rows}})
     df = EIAClient(KEY).state_generation()
     made = {iso: dict(zip(g["fuel_code"], g["mwh"] / 1000, strict=True)) for iso, g in df[df["mwh"] > 0].groupby("iso")}
-    assert made == {"OK": {"WND": 720, "NG": 360, "OTH": 120}, "CT": {"NUC": 660}}  # 12 months, and not 13
+    states = {"OK": {"WND": 720, "NG": 360, "OTH": 120}, "CT": {"NUC": 660}}  # 12 months, and not 13
+    assert made == {**states, "US": {"OTH": 108000}}
     assert set(df["datetime"]) == {pd.Timestamp("2026-10-01")}
+
+
+def test_every_year_of_one_state(web, clock_at):
+    clock_at(NOW)
+    amounts = {("2005", "ALL"): 100, ("2005", "COW"): 80, ("2025", "ALL"): 120, ("2025", "WND"): 60}
+    rows = [
+        {"period": year, "location": "OK", "fueltypeid": code, "generation": str(gwh)}
+        for (year, code), gwh in amounts.items()
+    ]
+    web.on("electric-power-operational-data", {"response": {"total": str(len(rows)), "data": rows}})
+    client = EIAClient(KEY)
+    df = client.generation_by_year("OK")
+    made = {(f"{r.datetime:%Y-%m-%d}", r.fuel_code): r.mwh / 1000 for r in df[df["mwh"] > 0].itertuples()}
+    old = {("2005-12-31", "COL"): 80, ("2005-12-31", "OTH"): 20}
+    assert made == {**old, ("2025-12-31", "WND"): 60, ("2025-12-31", "OTH"): 60} and set(df["iso"]) == {"OK"}
+    client.generation_by_year("OK")
+    (asked,) = web.asked("electric-power-operational-data")
+    assert asked.url.params["frequency"] == "annual" and asked.url.params["facets[location][0]"] == "OK"
 
 
 def test_pjm_labels_its_forecast_by_the_start_of_the_hour(eia):

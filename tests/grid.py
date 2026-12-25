@@ -175,12 +175,20 @@ class Grid:
         df = df[_fits(df, **asked).fillna(False)]
         return (df if iso == "all" else df[df["iso"] == iso]).reset_index(drop=True)
 
-    def retail_prices(self, sector="industrial"):
+    def retail_prices(self, sector="industrial", nation=False):
         columns = ["state", "state_name", "price_cents_kwh", "bill_usd_month", "use_kwh_month"]
         states = [("OH", "Ohio", 17.7, 164, 877), ("OK", "Oklahoma", 14.7, 154, 1107), ("HI", "Hawaii", 49.7, 237, 516)]
         rows = pd.DataFrame([*states, ("CO", "Colorado", 17.0, 116, 697)], columns=columns)
         nothing = dict.fromkeys(["avg_12m_cents_kwh", "delta_pct", "year_before_cents_kwh"], float("nan"))
+        if nation:
+            rows = rows.head(1).assign(state="US", state_name="United States", price_cents_kwh=18.64)
         return rows.assign(period="2026-10", **nothing)
+
+    def generation_by_year(self, state):
+        years = [
+            generation(state, f"{y}-12-31", "EIA, a year", COL=9e6 * (2030 - y), WND=1e6 * y) for y in range(2001, 2026)
+        ]
+        return pd.concat(years, ignore_index=True)
 
     def state_generation(self):
         return generation("OK", "2026-10-01", "EIA, 12 months", WND=45e6, NG=43e6, COL=7e6, GEO=0)

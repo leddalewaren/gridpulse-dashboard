@@ -201,13 +201,18 @@ class GridPulse:
         """Hourly flows between balancing authorities. Columns: datetime, from_iso, to_iso, mw"""
         return self._eia.interchange(iso=iso, hours=hours)
 
-    def retail_prices(self, sector: str = "industrial") -> pd.DataFrame:
-        """What customers pay for power in each state, by month. See EIAClient.state_retail_prices."""
-        return self._eia.state_retail_prices(sector)
+    def retail_prices(self, sector: str = "industrial", nation: bool = False) -> pd.DataFrame:
+        """What customers pay in each state, or in the whole country. See EIAClient.state_retail_prices."""
+        df = self._eia.state_retail_prices(sector)
+        return df if df.empty else df[(df["state"] == "US") == nation].reset_index(drop=True)
 
     def state_generation(self) -> pd.DataFrame:
         """What each state's power plants ran on over the last 12 months. See EIAClient.state_generation."""
         return self._eia.state_generation()
+
+    def generation_by_year(self, state: str) -> pd.DataFrame:
+        """What a state's power plants ran on in every year since 2001. "US" is the whole country."""
+        return self._eia.generation_by_year(state)
 
     # ── Prices ────────────────────────────────────────────────────────────
 
