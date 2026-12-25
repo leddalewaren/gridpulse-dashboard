@@ -1,8 +1,8 @@
 """What the next two days look like: expected demand in every main region and in the Lower 48 states.
 
-The grid operators' own forecasts, which EIA publishes, end at midnight local time. GridPulse makes its own
-for 48 hours (see demand_model.py) and compares it with each region's record, so the page can show where
-and when the grid will be busiest.
+EIA has the grid operators' own forecasts only until midnight local time. Some operators publish days ahead on their own
+sites, each in its own form. GridPulse makes one for 48 hours in every region (see demand_model.py) and compares it with
+the region's record, so the page can show where and when the grid will be busiest.
 """
 
 from __future__ import annotations
