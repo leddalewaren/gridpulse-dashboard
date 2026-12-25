@@ -67,11 +67,11 @@ EIA publishes the grid operators' own forecasts, but only until midnight. GridPu
 
 ## The agent
 
-It's a tool loop on the Claude API with seven tools: demand, demand forecast, prices, fuel mix, weather, a renewables summary and the interconnection queue. It can go around eight times at most, and if it isn't done by then it says so.
+It's a tool loop on the Claude API with eight tools: demand, demand forecast, wholesale prices, what customers pay, fuel mix, weather, a renewables summary, and the projects that wait for a connection or are being built. It can go around eight times at most, and if it isn't done by then it says so.
 
 A tool that fails sends its error back as the result, so the model can try something else or say what's missing. The tools do the arithmetic, convert the times and say how old each reading is, because that's where the first version went wrong. It called day-old wind "current" and once slipped a decimal place.
 
-After each answer, code compares the figures in it with the tool results. If one isn't there and doesn't follow from them, the answer goes back once for a correction. The page prints the tools, the age of their data and the result of that check under the answer. Figures that only the question or an earlier answer has are listed as repeated. When figures in real answers were made wrong on purpose, the check caught about 9 in 10.
+After each answer, code compares the figures in it with the tool results. A figure can also follow from others: from a calculation that is written out, as the total of a table, or as the difference or share of two. If one can't be traced, the answer goes back once for a correction. The page prints the tools, the age of their data and the result of that check under the answer. Figures that only the question or an earlier answer has are listed as repeated. When figures in real answers were made wrong on purpose, the check caught about 9 in 10.
 
 ## How it fits together
 
@@ -80,7 +80,7 @@ After each answer, code compares the figures in it with the tool results. If one
 | `gridpulse/_http.py`, `_cache.py` | One way to ask every source: three tries, then a clear error. The last good copy stays for a while if a source goes down. |
 | `gridpulse/eia.py` | Federal demand, forecasts and generation. |
 | `gridpulse/caiso.py`, `nyiso.py`, `pjm.py`, ... | One client for each grid operator. |
-| `gridpulse/queue.py` | Turns six different queue lists into one table. |
+| `gridpulse/queue.py` | Turns six different queue lists into one table, and reads the federal list of planned plants. |
 | `gridpulse/regions.py` | Names, clocks and record demand of every region, in one place. |
 | `gridpulse/client.py` | The `GridPulse` object. The page, the command line and the agent all go through it. |
 | `gridpulse/demand_model.py`, `holidays.py` | The demand forecast. Its measured error is in `backtest.json`. |
@@ -94,4 +94,4 @@ After each answer, code compares the figures in it with the tool results. If one
 
 - PJM's queue is missing, because PJM offers no file that a program can download.
 - New England's forecast has the largest error, probably because so much solar power there sits on roofs, where no meter tells the operator how much it makes.
-- The check on the agent's answers looks at figures. It misses some, and it doesn't notice a wrong explanation.
+- The check on the agent's answers looks at figures. It misses some, and it doesn't notice a wrong explanation around a right number. Most mistakes that are left are of that kind.
