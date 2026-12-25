@@ -78,6 +78,8 @@ _COUNTED = re.compile(
     r"\s(?:projects?|plants?|units?|generators?|zones?|hubs?|regions?|markets?|cities|states?|homes?|of\s)",
     re.IGNORECASE,
 )
+# The first cell of a table row whose numbers are worked out from the rows above
+_WORKED_OUT = re.compile(r"\b(?:gap|change|difference|spread|ratio|total|sum|average|mean)\b|Δ", re.IGNORECASE)
 CLOSE_BY = 500  # characters: about this paragraph and the one before
 _JOINS_RANGE = re.compile(r"^\s*(?:-|–|—|to|and|or|,|, and|, or)\s*$", re.IGNORECASE)
 _EXAMPLE = re.compile(
@@ -93,6 +95,8 @@ class Figure:
     slack: float  # how far off the true value may be and still count as rounding
     place: int = 0  # where it stands in the answer
     row: int = 0  # the line it stands on if that is a row of a table, otherwise 0
+    column: int = 0  # and the cell in that row
+    worked_out: bool = False  # the row says that it is a gap, a total or the like
 
 
 def _sentence(text: str, start: int, end: int) -> str:
@@ -185,9 +189,12 @@ def find_figures(answer: str) -> list[Figure]:
         if _EXAMPLE.search(_sentence(text, match.start(), item["end"])):
             continue
         start = match.start()
-        in_table = text[text.rfind("\n", 0, start) + 1 : start].lstrip().startswith("|")
-        row = text.count("\n", 0, start) + 1 if in_table else 0
-        figures.append(Figure(text[start : item["end"]].strip(" ,"), value, kind, slack, start, row))
+        line = text[text.rfind("\n", 0, start) + 1 : start].lstrip()
+        where = {}
+        if line.startswith("|"):
+            worked_out = bool(_WORKED_OUT.search(line.split("|")[1]))
+            where = {"row": text.count("\n", 0, start) + 1, "column": line.count("|"), "worked_out": worked_out}
+        figures.append(Figure(text[start : item["end"]].strip(" ,"), value, kind, slack, start, **where))
     return figures
 
 
@@ -278,9 +285,11 @@ def _follows_from(figure: Figure, sourced: list[Figure]) -> bool:
     """
     True if two sourced figures close by give this one as a sum, a difference, a percentage or a ratio. Among all
     the figures of a long answer, some pair would explain almost anything. So for a figure in a table, one of the
-    two has to be in the same row.
+    two has to be in the same row. A row called "Gap" or "Total" can also be worked out from the rows above it.
     """
     others = [other for other in sourced if abs(other.place - figure.place) < CLOSE_BY]
+    if figure.worked_out and _from_above(figure, [o for o in others if o.row and o.column == figure.column]):
+        return True
     if figure.text.lower().endswith("wh"):  # 53.6 GW all day long are about 1,300 GWh
         for other in others:
             if other.kind == "power" and abs(figure.value - 24 * other.value) <= figure.slack + 24 * other.slack:
@@ -310,6 +319,23 @@ def _follows_from(figure: Figure, sourced: list[Figure]) -> bool:
     return len(alike) > 2 and abs(figure.value - sum(o.value for o in alike)) <= figure.slack + sum(
         o.slack for o in alike
     )
+
+
+def _from_above(figure: Figure, column: list[Figure]) -> bool:
+    """True if the other rows of this column give it: the difference or ratio of two, or the sum or average of all."""
+    above = [other for other in column if other.row < figure.row and not other.worked_out]
+    if len(above) < 2:
+        return False
+    total, slack = sum(other.value for other in above), figure.slack + sum(other.slack for other in above)
+    if min(abs(figure.value - total), abs(figure.value - total / len(above))) <= slack:
+        return True
+    if len(above) > 2:  # among many rows some pair would fit by chance
+        return False
+    first, second = above
+    if figure.kind == "ratio":
+        low, high = sorted((abs(first.value), abs(second.value)))
+        return low > 0 and abs(figure.value - high / low) <= figure.slack
+    return abs(abs(figure.value) - abs(first.value - second.value)) <= slack
 
 
 def check(answer: str, results: list[str], said_before: str = "") -> dict:

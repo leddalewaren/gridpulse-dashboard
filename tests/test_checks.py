@@ -190,3 +190,28 @@ def test_a_column_title_gives_the_unit():
 def test_the_energy_of_a_whole_day_is_worked_out():
     honest, wrong = (f"ERCOT uses 57.9 GW, or about {energy} a day." for energy in ("1,400 GWh", "1,900 GWh"))
     assert check(honest, [DEMAND])["unsourced"] == [] and check(wrong, [DEMAND])["unsourced"] == ["1,900 GWh"]
+
+
+GAP = """Texas was ahead on both days:
+
+| | Dec 24 | Dec 25 |
+|---|---|---|
+| Texas | 56.9 GW | 59.0 GW |
+| California | 24.7 GW | 22.9 GW |
+| {} | {} | {} |"""
+
+
+@pytest.mark.parametrize(
+    "row, values, wrong",
+    [
+        ("Gap", ("32.2 GW", "36.1 GW"), []),
+        ("**Total**", ("81.6 GW", "81.9 GW"), []),
+        ("Average", ("40.8 GW", "40.95 GW"), []),
+        ("Ratio", ("2.3 times", "2.6 times"), []),
+        ("Gap", ("33.2 GW", "36.1 GW"), ["33.2 GW"]),
+        ("Florida", ("32.2 GW", "36.1 GW"), ["32.2 GW", "36.1 GW"]),  # a region is not worked out from others
+    ],
+)
+def test_a_gap_row_follows_from_the_rows_above(row, values, wrong):
+    data = json.dumps({"a": [{"demand_gw": v} for v in (56.9, 59.0, 24.7, 22.9)]})
+    assert check(GAP.format(row, *values), [data])["unsourced"] == wrong
