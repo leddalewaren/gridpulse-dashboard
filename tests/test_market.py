@@ -269,6 +269,17 @@ def test_a_forecast_without_numbers_is_empty(market, web):
     assert market.weather_forecast().empty
 
 
+def test_the_coming_hours_are_from_the_weather_services_blend_and_now_is_not(market, web):
+    """Open-Meteo's usual model stuck at 32°F in cities that were to freeze. For this very hour it is the better one."""
+    market.weather_forecast()
+    market.model_weather(8)
+    web.on("open-meteo.com", [{"current": {}}] * len(EVERY))
+    market.weather()
+    asked = [r.url.params for r in web.asked("open-meteo")]
+    assert [params.get("models") for params in asked] == ["ncep_nbm_conus", None, None]
+    assert "forecast_hours" in asked[0] and "past_days" in asked[1] and "current" in asked[2]
+
+
 def test_the_model_gets_days_back_and_three_days_ahead(market):
     temps, sun = market.model_weather(10)
     assert temps.index[0] == T("2026-12-15 00:00") and temps.index[-1] == T("2026-12-28 23:00")

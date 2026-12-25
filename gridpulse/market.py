@@ -14,6 +14,10 @@ from .regions import CITIES, MAIN, City
 
 EIA_BASE = "https://api.eia.gov/v2"
 WEATHER_URL = "https://api.open-meteo.com/v1/forecast"
+# The National Blend of Models of the Weather Service, for the coming hours. Compared with the Service's own forecast
+# for 42 cities on December 25, 2026, its lows were 2.0°F off and its highs 0.9. Open-Meteo's usual choice was 3.0 and
+# 2.6 off, and stuck at 32°F in cities that were to freeze. For the weather right now the usual choice is better.
+BLEND = "ncep_nbm_conus"
 
 # MMBtu of gas for one MWh in a fairly new combined-cycle plant. This is the figure EIA uses for the spark
 # spread it publishes (eia.gov/todayinenergy/detail.php?id=9911). The U.S. fleet averages about 7.6.
@@ -217,7 +221,7 @@ class MarketClient:
         Columns: city, part, low_f, high_f, gust_mph (the strongest gust, because gusts bring down lines)
         """
         names = {"temperature_2m": "temp_f", "wind_gusts_10m": "gust_mph"}
-        fetch = lambda: self._hourly(EVERY, names, forecast_hours=72).dropna()
+        fetch = lambda: self._hourly(EVERY, names, forecast_hours=72, models=BLEND).dropna()
         df = _hourly_cache.get("72h", readable("Open-Meteo", fetch))
         now = pd.Timestamp(utc_now())
         df = df[df["datetime"] >= now.floor("h")]

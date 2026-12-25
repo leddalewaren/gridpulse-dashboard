@@ -9,6 +9,7 @@ What a tool returns shapes what the agent says, so every result
 
 from __future__ import annotations
 
+import datetime as dt
 import json
 import logging
 from typing import TYPE_CHECKING
@@ -17,8 +18,10 @@ import pandas as pd
 
 from . import demand_model, fuels
 from ._json import clean
-from ._time import age_hours, age_text, clock, iso_z, to_local, utc_now
+from ._time import age_hours, age_text, clock, iso_z, to_local, to_utc, utc_now
 from ._together import together
+from .eia import LABELLED_BY_START
+from .holidays import special_days
 from .nws import EVENTS, OFF_THE_MAINLAND
 from .prices import NOTES, comparable
 from .queue import URLS, no_list, state_code
@@ -31,6 +34,8 @@ if TYPE_CHECKING:
 log = logging.getLogger("gridpulse.tools")
 
 LIVE = 2  # hours. An older reading doesn't belong in a ranking of now
+HOUR = pd.Timedelta(hours=1)
+FIRST_DAY = dt.date(2019, 1, 1)  # of EIA's hourly demand
 _REGION = (
     "caiso (California), ercot (Texas), miso (Midwest), pjm (Mid-Atlantic to Chicago), nyiso (New York), isone (New "
     "England), spp (Great Plains) or bpa (Bonneville, federal power in the Northwest, without Seattle and Portland)"
@@ -47,8 +52,8 @@ DEFINITIONS = [
             "for the Lower 48 states together: the newest hour, the last N hours with the highest, lowest and average, "
             "every whole day in GWh, the share of the record, how far off the operator's forecast was, and that "
             "forecast for the coming hours. For 'all': the newest hour of 18 regions side by side. Demand is usually "
-            "1 to 3 hours old, and get_fuel_mix has it from the last minutes for caiso, ercot, miso, spp and bpa. Goes "
-            "back 10 days at most."
+            "1 to 3 hours old, and get_fuel_mix has it from the last minutes for caiso, ercot, miso, spp and bpa. With "
+            "'day', every hour of one past day since 2019 instead, to compare with last year for example."
         ),
         "input_schema": {
             "type": "object",
@@ -63,6 +68,11 @@ DEFINITIONS = [
                 "hours": {
                     "type": "integer",
                     "description": "How many recent hours to return (default 12, at most 240). Not used with 'all'.",
+                },
+                "day": {
+                    "type": "string",
+                    "description": "One past day such as 2025-12-25, for one region or us48. A fair match for an "
+                    "ordinary day a year ago is the same weekday, 364 days earlier.",
                 },
             },
             "required": ["iso"],
@@ -268,8 +278,10 @@ def _kind(key: str) -> str:
 # ── The tools ────────────────────────────────────────────────────────────────
 
 
-def _demand(gp: GridPulse, iso="all", hours=None) -> dict:
+def _demand(gp: GridPulse, iso="all", hours=None, day=None) -> dict:
     key = region_key(iso)
+    if day:
+        return _past_day(gp, key, day)
     if key == "all":
         return _demand_everywhere(gp)
     region, hours = EVERYWHERE[key], _hours(hours, 12, 240) or 12
@@ -333,6 +345,8 @@ def _demand(gp: GridPulse, iso="all", hours=None) -> dict:
         f"Demand is the average over the hour that ends at the time shown. {_SOURCE.get(key, 'Source: EIA, hourly.')} "
         "A day with fewer than 24 hours isn't over or has gaps, and its gwh are only those hours."
     )
+    if key in LABELLED_BY_START:
+        result["notes"] += " EIA lists PJM's forecast an hour early. GridPulse puts it at the hour it is for."
     if gap:
         result["notes"] += (
             f" The operator's forecast is left out: at EIA it doesn't measure the same thing as the demand here, and "
@@ -387,6 +401,63 @@ def _whole_days(history: pd.DataFrame, tz: str) -> list[dict]:
     if len(days) > 1 and days[0]["hours"] < 23:
         days = days[1:]
     return days[::-1]
+
+
+def _past_day(gp: GridPulse, key: str, day) -> dict:
+    """One day on the region's own clock, hour by hour, and what the same hour is today. For "more than last year?"."""
+    if key == "all":
+        raise BadQuestion("A past day is there for one region at a time, or for us48")
+    region, date = EVERYWHERE[key], pd.to_datetime(str(day), errors="coerce")
+    if pd.isna(date) or not FIRST_DAY <= date.date() <= to_local(utc_now(), region.tz).date():
+        raise BadQuestion(f"Choose a day from {FIRST_DAY} until today, written like 2025-12-25")
+    midnight, next_midnight = to_utc([date, date + pd.Timedelta(days=1)], region.tz)
+    df = gp.load(iso=key, start=f"{midnight + HOUR:%Y-%m-%dT%H}", end=f"{next_midnight:%Y-%m-%dT%H}")
+    demand = df[df["type"] == "Demand"].sort_values("datetime")
+    if demand.empty:
+        return {"error": f"There is no demand for {region.name} on {date:%Y-%m-%d}"}
+    planned = df[df["type"] != "Demand"].set_index("datetime")["mw"].to_dict()
+    if key == "us48" or demand_model.operator_gap(key):  # the sum of all forecasts lacks some of them on many days
+        planned = {}
+    whole = _whole_days(demand, region.tz)[0]
+    del whole["day"], whole["at_the_newest_readings_hour_mw"]  # the second is about the hour the day ended with
+    date_text = f"{date:%A, %B} {date.day}, {date.year}"
+    special = next((name for name, when in special_days(date.year).items() if when == date), None)
+    result = {
+        "region": region.name,
+        **({"covers": _COVERS[key]} if key in _COVERS else {}),
+        "past_day": {"date": date_text, **({"holiday": special} if special else {}), **whole},
+        "hourly_mw": {
+            "columns": ["hour_ending", "demand", *(["operator_forecast"] if planned else [])],
+            "rows": [
+                [
+                    clock(row.datetime, region.tz).split(" on ")[0],
+                    _round(row.mw),
+                    *([_round(planned.get(row.datetime))] if planned else []),
+                ]
+                for row in demand.itertuples()
+            ],
+        },
+    }
+    recent = gp.load(iso=key, hours=72)
+    recent = recent[recent["type"] == "Demand"].sort_values("datetime")
+    if len(recent):
+        now, hour = recent.iloc[-1], lambda moment: to_local(moment, region.tz).hour
+        then = demand[[hour(moment) == hour(now["datetime"]) for moment in demand["datetime"]]]
+        if len(then):
+            more = now["mw"] - then["mw"].iloc[0]
+            result["newest_reading_beside_the_same_hour_that_day"] = {
+                "newest_mw": _round(now["mw"]),
+                **_when(now["datetime"], key),
+                "that_day_mw": _round(then["mw"].iloc[0]),
+                "newest_is_higher_by_mw": _round(more),
+                "newest_is_higher_by_percent": _round(more / then["mw"].iloc[0] * 100, 1),
+            }
+    result["notes"] = (
+        f"Demand is the average over the hour that ends at the time shown. {_SOURCE.get(key, 'Source: EIA, hourly.')} "
+        "One day against another also shows the weather, the weekday and holidays, and not only growth. GridPulse has "
+        "no weather of past days."
+    )
+    return result
 
 
 def _demand_everywhere(gp: GridPulse) -> dict:
@@ -522,8 +593,16 @@ def _forecast(gp: GridPulse, iso=None) -> dict:
     return result
 
 
+def _without_key(gp: GridPulse, markets) -> str:
+    """Why there is no price, for someone who only asks a question and doesn't run GridPulse."""
+    names = " and ".join(REGIONS[key].label for key in markets if gp.missing_key(key))
+    return f"This copy of GridPulse has no prices from {names}: that needs a free account, and none is set up here."
+
+
 def _prices(gp: GridPulse, iso="all") -> dict:
     key = region_key(iso)
+    if key in MARKETS and gp.missing_key(key):
+        return {"error": _without_key(gp, [key])}
     df = gp.lmp(key)
     if df.empty:
         return {
@@ -544,8 +623,11 @@ def _prices(gp: GridPulse, iso="all") -> dict:
             "spread": _round(top["lmp"] - bottom["lmp"], 2),
             **_when(group["datetime"].max(), market),
         }
+        parts = [part for part in ("energy", "congestion", "loss") if zones[part].notna().any()]
+        gaps = {f"{part}_usd": _round(top[part] - bottom[part], 2) for part in parts}
+        if any(gaps.values()):  # one model got the sign of the losses wrong when it had to take them apart itself
+            entry["spread_is_made_of"] = {part: gap for part, gap in gaps.items() if gap is not None}
         if key != "all":
-            parts = [part for part in ("energy", "congestion", "loss") if zones[part].notna().any()]
             entry["zones"] = [
                 {"zone": row["zone"], "price": _round(row["lmp"], 2), **{part: _round(row[part], 2) for part in parts}}
                 for row in zones.to_dict("records")
@@ -560,9 +642,13 @@ def _prices(gp: GridPulse, iso="all") -> dict:
         "units": "$/MWh",
         "markets": markets,
     }
-    missing = [REGIONS[k].label for k in MARKETS if k not in set(df["iso"])]
+    missing = [market for market in MARKETS if market not in set(df["iso"])]
     if key == "all" and missing:
-        result["missing"] = f"No price from {', '.join(missing)}: no key is set or the market did not answer."
+        silent = [REGIONS[market].label for market in missing if not gp.missing_key(market)]
+        result["missing"] = " ".join(
+            ([_without_key(gp, missing)] if len(silent) < len(missing) else [])
+            + ([f"No answer from {', '.join(silent)} right now."] if silent else [])
+        )
     result["notes"] = (
         "The average is over the zones or hubs listed and is not weighted by how much power each one uses."
     )
@@ -754,7 +840,8 @@ def _weather(gp: GridPulse) -> dict:
         "cities": cities,
         **(_warnings(found["warnings"]) if known else {"weather_warnings": f"Unknown: {why['warnings']}"}),
         "notes": "Sunlight is 0 at night. A city that isn't in its region's demand has a utility with a grid area of "
-        "its own. Sources: Open-Meteo, and the National Weather Service for the warnings.",
+        "its own. Sources: Open-Meteo, which has the forecast from the Weather Service's blend of models, and the "
+        "National Weather Service for the warnings. The forecast of a local office can differ by a few degrees.",
     }
 
 
@@ -1006,6 +1093,8 @@ def _plants(gp: GridPulse, key: str, asked: dict) -> dict:
         "what_this_is": f"Plants of 1 MW and more that companies have reported to EIA as planned. {source}.",
         "plants_found": len(df),
         "total_gw": _gw(df["capacity_mw"].sum()),
+        "careful": "Companies report the stage themselves, and it can lag by many months. A plant that is listed as "
+        "not begun may be under construction by now, so this list can't show that something is not being built.",
     }
     if df.empty:
         return result
@@ -1052,7 +1141,10 @@ def _queue(gp: GridPulse, tech=None, iso=None, min_mw=0, state=None, status=None
     if all("problem" in part for part in parts.values()):
         return {"error": ". ".join(part["problem"] for part in parts.values())}
     question = {"iso": key, "status": status, **asked}
-    return {"searched_for": {name: value for name, value in question.items() if value}, **parts}
+    searched = {name: value for name, value in question.items() if value}
+    if key in _COVERS and not state:
+        searched["covers"] = f"{_COVERS[key]}. For everything in a state, search by state instead"
+    return {"searched_for": searched, **parts}
 
 
 _HANDLERS = {

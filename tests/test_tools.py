@@ -84,12 +84,24 @@ def test_what_is_being_built_stands_apart_from_what_was_asked_for(use):
     assert built["largest_not_begun"][0]["planned_start"] == "2028-06"
 
 
+def test_the_list_of_plants_cannot_show_that_something_is_not_being_built(use):
+    """Asked about two plants, the agent said that they aren't being built. They are. EIA's list lags behind."""
+    plants = use("get_interconnection_queue", iso="miso")["planned_or_being_built"]
+    assert "can't show that something is not being built" in plants["careful"]
+
+
+def test_a_region_is_not_taken_for_a_state(use):
+    """The projects in ERCOT were called all of Texas."""
+    assert "El Paso" in use("get_interconnection_queue", iso="ercot")["searched_for"]["covers"]
+    assert "covers" not in use("get_interconnection_queue", state="Texas")["searched_for"]
+
+
 def test_a_region_without_a_list_still_has_its_planned_plants(use):
     """The agent used to say it had nothing on new plants in PJM."""
     result = use("get_interconnection_queue", iso="PJM", min_mw=50)
     assert "no file that a program can download" in result["asked_to_connect"]["problem"]
     assert result["planned_or_being_built"]["plants_found"] == 1
-    assert result["searched_for"] == {"iso": "pjm", "min_mw": 50}  # or the check calls "over 50 MW" made up
+    assert result["searched_for"].items() >= {"iso": "pjm", "min_mw": 50}.items()  # or "over 50 MW" counts as made up
 
 
 def test_plants_that_are_not_begun_fill_the_list_when_few_are(use):
@@ -207,6 +219,62 @@ def test_a_region_says_what_it_covers_and_what_its_record_is(use):
     assert "since July 2015" in everywhere["notes"] and "Seattle" in everywhere["notes"]
 
 
+class LastYear(Grid):
+    """Texas as in the grid of the tests, and on the day that is asked for 40,000 MW and 100 more every hour."""
+
+    def load(self, iso="all", hours=48, start=None, end=None):
+        if not start:
+            return super().load(iso, hours)
+        self.asked = (start, end)
+        times = pd.date_range(start, end, freq="h")
+        mw = [40000.0 + 100 * n for n in range(len(times))]
+        demand, forecast = (pd.DataFrame({"datetime": times, "iso": iso, "type": kind, "mw": mw}) for kind in KINDS)
+        return pd.concat([demand, forecast.assign(mw=41000.0)], ignore_index=True)
+
+
+KINDS = ("Demand", "Day-ahead demand forecast")
+
+
+def test_a_day_of_last_year_beside_now(use):
+    """ "Does Texas use more than last Christmas?" The agent had nothing older than ten days."""
+    grid = LastYear()
+    r = use("get_demand", grid, iso="ercot", day="2025-12-25")
+    assert grid.asked == ("2025-12-25T07", "2025-12-26T06")  # from midnight to midnight in Texas
+    day = r["past_day"]
+    assert (day["date"], day["holiday"], day["hours"]) == ("Thursday, December 25, 2025", "Christmas", 24)
+    assert (day["gwh"], day["highest_mw"], day["highest_in_hour_ending"]) == (987.6, 42300, "12:00 AM CST")
+    assert r["hourly_mw"]["columns"] == ["hour_ending", "demand", "operator_forecast"]
+    assert r["hourly_mw"]["rows"][0] == ["1:00 AM CST", 40000, 41000] and len(r["hourly_mw"]["rows"]) == 24
+    beside = r["newest_reading_beside_the_same_hour_that_day"]  # 7 PM, the 19th hour of the day
+    assert (beside["time"], beside["newest_mw"], beside["that_day_mw"]) == ("7:00 PM CST on Dec 24", 57885, 41800)
+    assert (beside["newest_is_higher_by_mw"], beside["newest_is_higher_by_percent"]) == (16085, 38.5)
+
+
+@pytest.mark.parametrize(("day", "hours"), [("2026-03-08", 23), ("2026-11-01", 25), ("2026-06-10", 24)])
+def test_a_past_day_is_as_long_as_it_was(use, day, hours):
+    r = use("get_demand", LastYear(), iso="us48", day=day)
+    assert r["past_day"]["hours"] == hours and "holiday" not in r["past_day"]
+    assert r["hourly_mw"]["columns"] == ["hour_ending", "demand"]  # the sum of all forecasts often lacks some
+
+
+@pytest.mark.parametrize(
+    ("iso", "day", "words"),
+    [
+        ("all", "2025-12-25", "one region at a time"),
+        ("ercot", "2018-12-31", "from 2019-01-01 until today"),
+        ("ercot", "2026-12-25", "until today"),  # it is still the evening of the 24th in Texas
+        ("ercot", "last Christmas", "written like 2025-12-25"),
+    ],
+)
+def test_a_day_that_is_not_there_is_refused_in_clear_words(use, iso, day, words):
+    assert words in use("get_demand", LastYear(), iso=iso, day=day)["error"]
+
+
+def test_pjms_forecast_is_said_to_have_been_moved(use):
+    assert "an hour early" in use("get_demand", iso="pjm")["notes"]
+    assert "an hour early" not in use("get_demand", iso="ercot")["notes"]
+
+
 def test_batteries_are_apart_and_shares_are_worked_out(use):
     caiso = use("get_fuel_mix", iso="caiso")["regions"][0]
     assert caiso["storage_mw"] == {"Battery": 6698} and caiso["total_generation_mw"] == 16651
@@ -304,8 +372,36 @@ def test_a_price_comes_with_the_parts_its_market_publishes(use, monkeypatch):
     assert market["zones"] == [{"zone": "New York City", "price": 17.7}] and "is congestion" in market["zones_note"]
 
 
-def test_comparing_markets_names_the_ones_that_are_missing(use):
-    assert "CAISO, ERCOT, MISO, PJM, ISO-NE, SPP" in use("get_lmp", iso="all")["missing"].replace("No price from ", "")
+def test_the_gap_between_two_zones_is_taken_apart(use, monkeypatch):
+    """Asked why two hubs differ, the agent gave the losses the wrong sign."""
+    dear = {"zone": "Dear", "lmp": 30.0, "energy": 25.0, "congestion": 5.5, "loss": -0.5}
+    cheap = {"zone": "Cheap", "lmp": 20.0, "energy": 25.0, "congestion": -6.0, "loss": 1.0}
+    rows = [{"datetime": pd.Timestamp("2026-12-25 02:00"), **zone} for zone in (dear, cheap)]
+    monkeypatch.setattr(Grid, "lmp", lambda self, iso: prices.table(rows, "miso", "real-time, 5-min"))
+    for iso in ("miso", "all"):
+        (market,) = use("get_lmp", iso=iso)["markets"]
+        assert market["spread"] == 10
+        assert market["spread_is_made_of"] == {"energy_usd": 0.0, "congestion_usd": 11.5, "loss_usd": -1.5}
+
+
+def test_a_market_without_parts_has_no_empty_ones(use, monkeypatch):
+    rows = [
+        {"datetime": pd.Timestamp("2026-12-25 02:00"), "zone": zone, "lmp": p} for zone, p in (("A", 9.0), ("B", 5.0))
+    ]
+    monkeypatch.setattr(Grid, "lmp", lambda self, iso: prices.table(rows, "ercot", "real-time, 15-min"))
+    assert "spread_is_made_of" not in use("get_lmp", iso="ercot")["markets"][0]
+
+
+def test_comparing_markets_names_the_ones_that_are_missing_and_why(use):
+    missing = use("get_lmp", iso="all")["missing"]
+    assert "no prices from PJM and ISO-NE: that needs a free account" in missing
+    assert "No answer from CAISO, ERCOT, MISO, SPP right now." in missing
+
+
+def test_a_visitor_is_not_told_to_edit_files(use):
+    """Someone who asked for a price got instructions for the .env file."""
+    error = use("get_lmp", iso="pjm")["error"]
+    assert error == "This copy of GridPulse has no prices from PJM: that needs a free account, and none is set up here."
 
 
 def test_the_forecast_peak_lies_in_the_future_and_the_error_is_stated(use):
