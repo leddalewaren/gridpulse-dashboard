@@ -23,6 +23,7 @@ from rich.table import Table
 
 from gridpulse import GridPulse
 from gridpulse._time import age_text, utc_now
+from gridpulse.day_ahead import COME_OUT
 from gridpulse.regions import REGIONS
 
 
@@ -47,6 +48,8 @@ def main() -> int:
         for kind in ("prices", "generation"):
             if hasattr(client, kind):
                 checks[f"{REGIONS[key].label}: {kind}"] = getattr(client, kind)
+    for key in COME_OUT:  # whole days, so there is no newest reading
+        checks[f"{REGIONS[key].label}: day-ahead prices"] = lambda key=key: gp.day_ahead(key).drop(columns="datetime")
 
     def run(check):
         started = time.time()

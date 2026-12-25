@@ -2,7 +2,7 @@
 
 import pandas as pd
 
-from gridpulse import fuels, prices
+from gridpulse import day_ahead, fuels, prices
 from gridpulse.queue import QueueClient, _fits
 from gridpulse.regions import MAIN, REGIONS, demand_level
 
@@ -112,6 +112,20 @@ class Grid:
             for z, p in (("New York City", 28.154), ("West", 20.0))
         ]
         return prices.table(rows, "nyiso", "real-time, 5-min")
+
+    def day_ahead(self, iso="all"):
+        """
+        Every place costs a dollar more each hour. New York has two days, and the second is $5 cheaper. In Texas
+        tomorrow's prices aren't out yet, and the other markets don't answer.
+        """
+        places = [("nyiso", 0, "New York City", 30.0), ("nyiso", 0, "West", 10.0), ("ercot", 0, "Houston Hub", 1.5)]
+        places += [("nyiso", 1, "New York City", 25.0), ("nyiso", 1, "West", 5.0)]
+        rows = {"nyiso": [], "ercot": []}
+        for market, day, zone, price in places:
+            for number, end in enumerate(day_ahead.hours(market, day_ahead.days(market)[day]), 1):
+                rows[market].append({"datetime": end, "zone": zone, "lmp": price + number})
+        tables = [prices.table(rows[key], key, "day-ahead, hourly") for key in rows if iso in ("all", key)]
+        return pd.concat(tables) if tables else pd.DataFrame(columns=prices.COLUMNS)
 
     def missing_key(self, market):
         return ["Make a free account."] if market in ("pjm", "isone") else None

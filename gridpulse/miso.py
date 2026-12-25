@@ -1,18 +1,24 @@
-"""MISO (Midwest and South): 5-minute prices at eight hubs and 5-minute generation. No key needed.
+"""MISO (Midwest and South): 5-minute and day-ahead prices at eight hubs and 5-minute generation. No key needed.
 
-Public API: https://public-api.misoenergy.org/
+Public API:       https://public-api.misoenergy.org/
+Day-ahead prices: https://www.misoenergy.org/markets-and-operations/real-time--market-data/market-reports/
 """
 
 from __future__ import annotations
 
+import datetime as dt
+import io
+
 import pandas as pd
 
-from . import fuels, prices
+from . import day_ahead, fuels, prices
 from ._cache import Cache
 from ._http import Source, SourceError, readable
 from ._together import optional
 
 BASE = "https://public-api.misoenergy.org/api"
+# "Ex post" are the prices the market settles with. There is a file of the "ex ante" ones too
+DAY_AHEAD_URL = "https://docs.misoenergy.org/marketreports/{day}_da_expost_lmp.csv"
 
 HUBS = {
     "MINN.HUB": "Minnesota Hub",
@@ -58,11 +64,25 @@ class MISOClient(Source):
         hubs = pd.DataFrame([node for node in nodes if node.get("name") in HUBS])
         if hubs.empty:
             raise SourceError("MISO", "sent no prices")
+        return prices.table(self._parts(hubs.assign(datetime=_utc(data["RefId"]))), "miso", "real-time, 5-min")
+
+    def day_ahead(self, day: dt.date) -> pd.DataFrame:
+        return day_ahead.one_day("miso", day, self._day_ahead)
+
+    def _day_ahead(self, day: dt.date) -> pd.DataFrame:
+        df = pd.read_csv(io.BytesIO(self._http.get(DAY_AHEAD_URL.format(day=f"{day:%Y%m%d}")).content), skiprows=4)
+        # A line has one part of a price at one place, and a column for each hour. "HE 1" ends at 1 AM, in Eastern
+        # Standard Time all year
+        df = df[df["Node"].isin(list(HUBS))].melt(["Node", "Type", "Value"], var_name="hour")
+        df = df.pivot(index=["Node", "hour"], columns="Value", values="value").reset_index()
+        end = pd.to_timedelta(df["hour"].str.removeprefix("HE ").astype(int) + 5, unit="h")
+        return self._parts(df.assign(name=df["Node"], datetime=pd.Timestamp(day) + end))
+
+    def _parts(self, hubs: pd.DataFrame) -> pd.DataFrame:
+        """The price and its parts. MISO leaves out energy, which is the rest."""
         lmp, loss, congestion = (pd.to_numeric(hubs[c], errors="coerce") for c in ("LMP", "MLC", "MCC"))
         out = pd.DataFrame({"zone": hubs["name"].map(HUBS), "lmp": lmp, "loss": loss, "congestion": congestion})
-        out["energy"] = lmp - loss - congestion
-        out["datetime"] = _utc(data["RefId"])
-        return prices.table(out, "miso", "real-time, 5-min")
+        return out.assign(energy=lmp - loss - congestion, datetime=hubs["datetime"])
 
     def generation(self) -> pd.DataFrame:
         return _generation_cache.get("now", readable(self.name, self._generation))

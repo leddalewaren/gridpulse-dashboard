@@ -47,6 +47,7 @@ The page is open to your own computer only. `gridpulse serve --host 0.0.0.0` ope
 | Demand | EIA, and the operator's own numbers for California | 1 to 3 hours, under one in California |
 | Generation | the operators' own feeds for California, Texas, New York, the Midwest, the Great Plains and Bonneville, EIA for the rest and for the hours before, except in California | minutes, or a day from EIA |
 | Prices | the operators' own feeds | minutes. PJM publishes a day later |
+| Day-ahead prices, which only the agent has | the operators' own files, without PJM | settled the day before, for each hour of today and, from about noon, of tomorrow |
 | Projects waiting to connect | six operators' public queue lists | days to a month |
 | Planned plants, retail prices, gas | EIA | days to two months |
 | Weather and warnings | Open-Meteo and the National Weather Service. Tonight and tomorrow come from the Service's blend of models | minutes |
@@ -67,13 +68,14 @@ EIA publishes the grid operators' own forecasts, but only until midnight. GridPu
 
 ## The agent
 
-It's a tool loop on the Claude API with eight tools:
+It's a tool loop on the Claude API with nine tools:
 
 | Tool | What the agent can look up |
 |---|---|
 | Demand | the newest hour, whole days, any day since 2019 beside today, and growth by year |
 | Demand forecast | the next 36 hours, with the error measured in the backtest |
-| Prices | by zone or hub, split into energy, congestion and losses |
+| Prices | the newest by zone or hub, split into energy, congestion and losses |
+| Day-ahead prices | what each market settled in advance for every hour of today and tomorrow |
 | Generation | by fuel, now and in the hours before, with batteries and imports |
 | State profile | power prices, bills and use, and the fuel mix since 2005 |
 | Weather | now, tonight and tomorrow in 42 cities, and warnings by county |

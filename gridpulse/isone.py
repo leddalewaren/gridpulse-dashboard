@@ -1,17 +1,22 @@
-"""ISO New England: 5-minute prices for the eight load zones. Needs a free account.
+"""ISO New England: 5-minute and day-ahead prices for the eight load zones.
 
-Register at https://webservices.iso-ne.com/ and set ISONE_USERNAME and ISONE_PASSWORD in .env.
+The 5-minute ones need a free account. Register at https://webservices.iso-ne.com/ and set ISONE_USERNAME and
+ISONE_PASSWORD in .env. The day-ahead ones are public: https://www.iso-ne.com/isoexpress/web/reports/pricing
 """
 
 from __future__ import annotations
 
+import datetime as dt
+import io
+
 import pandas as pd
 
-from . import prices
+from . import day_ahead, prices
 from ._cache import Cache
 from ._http import Source, SourceError, readable
 
 URL = "https://webservices.iso-ne.com/api/v1.1/fiveminutelmp/current"
+DAY_AHEAD_URL = "https://www.iso-ne.com/static-transform/csv/histRpts/da-lmp/WW_DALMP_ISO_{day}.csv"
 
 ZONES = {
     ".Z.MAINE": "Maine",
@@ -30,8 +35,9 @@ _prices_cache = Cache(ttl=60)
 class ISONEClient(Source):
     name = "ISO-NE"
 
-    def __init__(self, username: str, password: str):
-        super().__init__(auth=(username, password), headers={"Accept": "application/json"})
+    def __init__(self, username: str | None = None, password: str | None = None):
+        account = (username, password) if username and password else None
+        super().__init__(auth=account, headers={"Accept": "application/json"})
 
     def prices(self) -> pd.DataFrame:
         return _prices_cache.get("rt", readable(self.name, self._prices))
@@ -58,3 +64,25 @@ class ISONEClient(Source):
         if not out:
             raise SourceError("ISO-NE", "sent no prices")
         return prices.table(out, "isone", "real-time, 5-min")
+
+    def day_ahead(self, day: dt.date) -> pd.DataFrame:
+        return day_ahead.one_day("isone", day, self._day_ahead)
+
+    def _day_ahead(self, day: dt.date) -> pd.DataFrame | None:
+        # The account is for the other server only
+        answer = self._http.get(DAY_AHEAD_URL.format(day=f"{day:%Y%m%d}"), auth=None, headers={"Accept": "*/*"})
+        if answer.text.startswith("No data exists"):
+            return None
+        df = pd.read_csv(io.BytesIO(answer.content), skiprows=4, dtype=str)
+        df = df[df["Location Name"].isin(list(ZONES))]
+        number = df["Hour Ending"]  # in autumn 02 is followed by 02X
+        return pd.DataFrame(
+            {
+                "datetime": day_ahead.ends("isone", day, number.str.strip("X"), number.str.endswith("X")),
+                "zone": df["Location Name"].map(ZONES),
+                "lmp": df["Locational Marginal Price"],
+                "energy": df["Energy Component"],
+                "congestion": df["Congestion Component"],
+                "loss": df["Marginal Loss Component"],
+            }
+        )

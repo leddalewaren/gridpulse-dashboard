@@ -9,7 +9,7 @@ from functools import partial
 import pandas as pd
 from dotenv import load_dotenv
 
-from . import fuels, intelligence, prices
+from . import day_ahead, fuels, intelligence, prices
 from ._cache import Cache
 from ._http import SourceError
 from ._time import utc_now
@@ -70,6 +70,7 @@ class GridPulse:
         gp.load(iso="ercot", hours=24)          # hourly demand and the operator's forecast
         gp.generation_now(iso="caiso")          # what is running right now, by fuel
         gp.lmp(iso="nyiso")                     # prices by zone
+        gp.day_ahead(iso="nyiso")               # what the market settled for every hour of today and tomorrow
         gp.queue(tech="solar", min_mw=100)      # projects waiting to connect
         gp.serve()                              # the page, at http://127.0.0.1:8000
 
@@ -105,8 +106,9 @@ class GridPulse:
         }
         if pjm_key:
             self.operators["pjm"] = PJMClient(pjm_key)
+        self.new_england = ISONEClient(user, password)  # without an account it still has the day-ahead prices
         if user and password:
-            self.operators["isone"] = ISONEClient(user, password)
+            self.operators["isone"] = self.new_england
         self.market = MarketClient(key)
         self.weather_service = NWSClient()
         self.projects = QueueClient()
@@ -240,6 +242,33 @@ class GridPulse:
             raise NeedsKey(REGIONS[key].label, steps)
         return self.operators[key].prices()
 
+    def day_ahead(self, iso: str = "all") -> pd.DataFrame:
+        """
+        What the markets settled in advance for every hour of today and, once it is out, of tomorrow, in order of time.
+        Same columns as `lmp`, and `datetime` is the end of the hour. A day is the market's own, see day_ahead.py.
+
+        "all" returns every market that answered. PJM is never in it, because its data service wants an account.
+        """
+        key = region_key(iso)
+        if key != "all" and key not in day_ahead.COME_OUT:
+            raise BadQuestion(
+                f"There are no day-ahead prices for {EVERYWHERE[key].name}. Markets with them: "
+                f"{', '.join(day_ahead.COME_OUT)}"
+            )
+        clients = {**self.operators, "isone": self.new_england}
+        jobs = {
+            (market, day): partial(clients[market].day_ahead, day)
+            for market in (day_ahead.COME_OUT if key == "all" else [key])
+            for day in day_ahead.days(market)
+        }
+        found, errors = together(jobs, day_ahead.PATIENCE)
+        for (market, day), error in errors.items():
+            log.warning("No day-ahead prices of %s for %s: %s", market, day, error)
+        tables = [found[job] for job in jobs if job in found and not found[job].empty]
+        if errors and not tables:
+            raise next(iter(errors.values()))
+        return pd.concat(tables, ignore_index=True) if tables else pd.DataFrame(columns=prices.COLUMNS)
+
     def missing_key(self, market: str) -> list[str] | None:
         """How to get the key for a market's prices, if it needs one and none is set."""
         steps = {"pjm": PJM_STEPS, "isone": ISONE_STEPS}
@@ -314,7 +343,7 @@ class GridPulse:
         run(self, host, port)
 
     def close(self):
-        clients = [self._eia, self.market, self.weather_service, self.projects, self.sites]
+        clients = [self._eia, self.market, self.weather_service, self.projects, self.sites, self.new_england]
         for client in [*clients, *self.operators.values()]:
             client.close()
 

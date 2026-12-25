@@ -8,7 +8,8 @@ import pandas as pd
 # zone      a name people can read, such as "New York City" or "Houston Hub"
 # lmp       locational marginal price in $/MWh, which is energy + congestion + loss. California adds the
 #           cost of its carbon market, so there the three parts are less than the price
-# market    how the price was made: "real-time, 5-min", "real-time, 15-min" or "real-time, hourly, verified"
+# market    how the price was made: "real-time, 5-min", "real-time, 15-min", "real-time, hourly, verified" or
+#           "day-ahead, hourly"
 COLUMNS = ["datetime", "iso", "zone", "lmp", "energy", "congestion", "loss", "market"]
 
 # SPP runs a second market in the Rocky Mountains. It has an energy price of its own and hardly any lines to the
