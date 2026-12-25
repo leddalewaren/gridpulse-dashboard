@@ -3,7 +3,7 @@
 import pandas as pd
 
 from gridpulse import fuels, prices
-from gridpulse.queue import QueueClient
+from gridpulse.queue import QueueClient, _fits
 from gridpulse.regions import MAIN, REGIONS, demand_level
 
 NOW = "2026-12-25 02:08"
@@ -143,31 +143,38 @@ class Grid:
 
     # ── Projects and places ───────────────────────────────────────────────
 
-    def queue(self, iso=None, tech=None, min_mw=0):
-        row = {
-            "iso": "miso",
-            "project": "=J1",
-            "technology": "Solar",
-            "capacity_mw": 200.0,
-            "state": "IA",
-            "county": "",
-        }
-        dates = {"status": "Active", "queue_date": T("2025-10-08"), "online_date": pd.NaT, "source": "MISO"}
-        df = pd.DataFrame([{**row, **dates}]).astype({"online_date": "datetime64[ns]"})
-        return df if tech in (None, "solar") else df.iloc[:0]
+    def queue(self, iso="all", unclear=False, **asked):
+        day, none = T("2025-10-08"), pd.NaT
+        rows = [
+            ("miso", "=J1", "Solar", 200.0, "IA", "Waiting or in study", "Active, Phase 2", day, none),
+            ("miso", "J2", "Not stated", 90.0, "", "Waiting or in study", "Active", day, T("2030-05-01")),
+            ("ercot", "Big BESS", "Battery", 45.0, "TX", "Agreement signed", "IA", day, T("2027-08-31")),
+            ("caiso", "Dry Lake", "Solar + Battery", 150.0, "NV", "Agreement signed", "Executed", day, T("2024-06-01")),
+        ]
+        names = "iso project technology capacity_mw state status operator_status queue_date online_date".split()
+        df = pd.DataFrame(rows, columns=names).assign(county="", source="A list")
+        fits = _fits(df, **asked)
+        df = df[fits.isna() if unclear else fits.fillna(False)]
+        return df if iso in (None, "all") else df[df["iso"] == iso]
 
     stats = staticmethod(QueueClient.stats)
 
     def coverage(self):
         return [
-            {"iso": "miso", "projects": 1, "as_of": "2026-12-24", "problem": None},
+            {"iso": "miso", "projects": 2, "as_of": "2026-12-24", "problem": None},
+            {"iso": "ercot", "projects": 1, "as_of": "2026-12-01", "problem": None},
+            {"iso": "caiso", "projects": 1, "as_of": "2026-12-24", "problem": None},
             {"iso": "pjm", "projects": None, "as_of": None, "problem": "PJM has no public file"},
         ]
 
-    def planned(self):
+    def planned(self, iso="all", **asked):
         plant = {"iso": "pjm", "project": "Big Sun", "technology": "Solar", "capacity_mw": 60.0, "state": "OH"}
         place = {"status": "Planned", "planned_year": 2028.0, "lat": 40.0, "lon": -83.0, "source": "EIA Form 860M"}
-        return pd.DataFrame([{**plant, **place}, {**plant, **place, "project": "Small Sun", "capacity_mw": 5.0}])
+        begun = {"status": "Under construction, more than half done", "planned_year": 2027.0}
+        df = pd.DataFrame([{**plant, **place}, {**plant, **place, **begun, "project": "Small Sun", "capacity_mw": 5.0}])
+        df["online_date"] = pd.to_datetime(df["planned_year"].astype(int).astype(str) + "-06-01")
+        df = df[_fits(df, **asked).fillna(False)]
+        return (df if iso == "all" else df[df["iso"] == iso]).reset_index(drop=True)
 
     def retail_prices(self, sector="industrial"):
         return pd.DataFrame([{"state": "OH", "price_cents_kwh": 7.7, "period": "2026-10", "delta_pct": float("nan")}])

@@ -70,53 +70,58 @@ def client(web, clock_at):
 # project | technology | MW | state | status | asked to connect | wants to run
 RIGHT = {
     "miso": """
-    J3461 at SUB 56 - SUB 89 161.0kV | Solar | 156 | IA | In study, phase 2 | 2024-04-17 | 2028-05-01
-    R1048 at Dow Meter Point | Not stated | 1231.73 | - | Active | 2024-05-13 | 2025-05-13
-    J3815 at Waterford 3 SWYD | Nuclear | 153.1 | LA | In study, phase 2 | 2024-06-29 | 2026-10-22
-    J3485 at RAPSON | Battery | 100 | MI | In study, phase 2 | 2024-04-16 | 2028-09-15
-    J4424 | Not stated | 1378 | - | Active | 2026-09-30 | 2031-06-30
-    S1068 at Cronk Road | Not stated | 150 | MI | Active | - | 2027-01-01""",
+    J3461 at SUB 56 - SUB 89 161.0kV | Solar | 156 | IA | Waiting or in study | 2024-04-17 | 2028-05-01
+    R1048 at Dow Meter Point | Not stated | 1231.73 | LA | Waiting or in study | 2024-05-13 | 2025-05-13
+    J3815 at Waterford 3 SWYD | Nuclear | 153.1 | LA | Waiting or in study | 2024-06-29 | 2026-10-22
+    J3485 at RAPSON | Battery | 100 | MI | Waiting or in study | 2024-04-16 | 2028-09-15
+    J4424 | Not stated | 1378 | - | Waiting or in study | 2026-09-30 | 2031-06-30
+    S1068 at Cronk Road | Not stated | 150 | MI | Waiting or in study | - | 2027-01-01
+    J2100 at ARGENTA - PALISADES 345.0kV | Battery | 250 | MI | Agreement signed | 2021-08-13 | 2029-07-12
+    J1040 at Wishek Junction 230 kV Substation | Wind | 250 | ND | Agreement signed, under construction \
+    | 2018-03-12 | 2023-05-14""",
     "caiso": """
     MONTEZUMA (HIGH WINDS III) | Wind + Battery | 38 | CA | Agreement signed | 2003-11-18 | 2024-04-01
     BLUEWATER RENEWABLE ENERGY STORAGE | Hydro | 500 | CA | Agreement signed | 2005-06-21 | 2028-12-31
     ARES NEVADA | Other storage | 44 | NV | Agreement signed | 2014-04-30 | 2027-01-08
     POTENTIA-VIRIDI | Solar + Wind + Battery | 400 | CA | Agreement signed | 2020-04-15 | 2028-05-11
-    VULCAN | Solar + Battery | 250 | AZ | In study | 2018-04-16 | 2027-12-31
-    AIR STATION 1 | Solar + Battery | 40 | CA | In study | 2019-04-15 | 2021-12-31""",
+    VULCAN | Solar + Battery | 250 | AZ | Study done, no agreement yet | 2018-04-16 | 2027-12-31
+    AIR STATION 1 | Solar + Battery | 40 | CA | Study done, no agreement yet | 2019-04-15 | 2021-12-31""",
     "ercot": """
     Harald (BearKat Wind B) | Wind | 162.1 | TX | Agreement signed | 2013-11-27 | 2026-12-03
     Nazareth Solar | Solar | 203 | TX | Agreement signed | 2014-06-19 | 2027-08-31
     Tucana BESS | Battery | 201.3 | TX | Study done, no agreement yet | 2021-06-03 | 2028-03-01
     Tokio Solar | Solar | 170.45 | TX | Agreement signed | 2021-08-12 | 2027-08-25
-    Southeast Oklahoma Pumped Storage | Hydro | 1232 | TX | In study | 2022-08-05 | 2030-01-01
-    Blue Energy Center - Phase 3 – Steam Stage 2 | Nuclear | 1320 | TX | In study | 2026-09-10 | 2033-06-15""",
+    Southeast Oklahoma Pumped Storage | Hydro | 1232 | TX | Waiting or in study | 2022-08-05 | 2030-01-01
+    Blue Energy Center - Phase 3 – Steam Stage 2 | Nuclear | 1320 | TX | Waiting or in study \
+    | 2026-09-10 | 2033-06-15""",
     "spp": """
     GI-TC-2024-31 at Lincoln - Midway 230 Line | Solar + Battery | 398 | CO | Agreement signed | 2024-05-29 | 2028-12-31
-    GI-TC-2024-29 at Landsman Creek-Windtalker 230Line | Wind | 170 | CO | In study | 2024-05-29 | 2028-10-01
-    GEN-2026-GR1 at Clifton | Thermal, fuel not stated | 97.844 | KS | In study | 2026-09-09 | 2028-06-01
+    GI-TC-2024-29 at Landsman Creek-Windtalker 230Line | Wind | 170 | CO | Waiting or in study | 2024-05-29 | 2028-10-01
+    GEN-2026-GR1 at Clifton | Thermal, fuel not stated | 97.844 | KS | Waiting or in study | 2026-09-09 | 2028-06-01
     ASGI-2024-024 at Alabama St 161 kV Substation | Battery | 79 | MO | Not stated | 2025-03-01 | 2027-12-31
     2017-G2 at Roundtop - Stegall 115- | Wind | 130 | NE | Study done, no agreement yet | 2017-01-17 | -
     GI-DISIS-2022-41 at Bonny Creek 115 Substation | Wind | 49.6 | CO | Agreement signed, on hold | 2022-05-31 | -
     ASGI-2024-004 at Redfield Transmission Substation | Not stated | 8.5 | SD | Not stated | 2024-11-21 | 2024-12-31""",
     "nyiso": """
     Homer Solar Energy Center | Solar | 90 | NY | Agreement signed | 2008-01-30 | 2028-06-01
-    NYC Energy | Battery | 79.9 | NY | Under construction | 2015-12-16 | 2027-06-01
+    NYC Energy | Battery | 79.9 | NY | Agreement signed, under construction | 2015-12-16 | 2027-06-01
     South Ripley Solar and BESS | Solar + Battery | 270 | NY | Agreement signed | 2018-12-07 | 2027-12-01
-    Empire Wind 1 | Wind | 816 | NY | Under construction | 2018-06-12 | 2027-09-01
+    Empire Wind 1 | Offshore Wind | 816 | NY | Agreement signed, under construction | 2018-06-12 | 2027-09-01
     SunEast Skyline Solar LLC | Solar | 20 | NY | Agreement signed | 2017-09-21 | 2028-04-01
-    Vineyard Mid-Atlantic West | Wind | 1321 | NY | In study | 2024-08-01 | 2031-08-01
-    BECII Unit A | Gas | 1239 | NY | In study | 2026-08-28 | 2031-12-01
-    BECII Unit B | Other | 800 | NY | In study | 2026-08-28 | 2031-12-01""",
+    Vineyard Mid-Atlantic West | Offshore Wind | 1321 | NY | Study done, no agreement yet | 2024-08-01 | 2031-08-01
+    BECII Unit A | Gas | 1239 | NY | Waiting or in study | 2026-08-28 | 2031-12-01
+    BECII Unit B | Other | 800 | NY | Waiting or in study | 2026-08-28 | 2031-12-01""",
     "isone": """
-    SouthCoast Wind 1 (no. 1116) | Wind | 1200 | MA | Active | 2021-04-13 | 2031-12-31
-    Battery addition (no. 1149) | Hydro + Battery | 6.7 | MA | Active | 2021-08-06 | 2027-03-19
-    Lite Brite Battery Storage (no. 1148) | Battery | 300 | MA | Active | 2021-07-13 | 2028-05-26
-    Shaftsbury Solar (no. 674) | Solar | 20 | VT | Active | 2017-07-28 | 2029-01-01""",
+    SouthCoast Wind 1 (no. 1116) | Wind | 1200 | MA | Agreement signed | 2021-04-13 | 2031-12-31
+    Battery addition (no. 1149) | Hydro + Battery | 6.7 | MA | Agreement signed | 2021-08-06 | 2027-03-19
+    Lite Brite Battery Storage (no. 1148) | Battery | 300 | MA | Agreement signed | 2021-07-13 | 2028-05-26
+    Shaftsbury Solar (no. 674) | Solar | 20 | VT | Agreement signed | 2017-07-28 | 2029-01-01""",
 }
 
-# Withdrawn, running already, a power line, no size, or a note below the table
+# Withdrawn, running already, a power line, no size, or a note below the table. R5064 is done, but MISO doesn't say
+# whether it runs
 NOT_WAITING = {
-    "miso": ["J4182", "J4176", "J1040"],
+    "miso": ["J4182", "J4176", "J3502", "J1055", "R5064"],
     "caiso": ["OTAY MESA", "Legend", "Study Process"],
     "ercot": ["Silver Star repower", "Woodward I repower"],  # -7.2 and 0 MW, because a repowering counts the change
     "spp": ["TI-18-0827"],
@@ -139,7 +144,8 @@ def as_lines(df):
 @pytest.mark.parametrize("iso", RIGHT)
 def test_every_list_says_the_same_as_the_original(client, iso):
     lines = as_lines(client.summary(iso))
-    assert [line for line in (row.strip() for row in RIGHT[iso].strip().splitlines()) if line not in lines] == []
+    right = [" ".join(row.split()) for row in RIGHT[iso].strip().splitlines()]
+    assert [line for line in right if line not in lines] == []
     assert [name for name in NOT_WAITING[iso] if any(name in line for line in lines)] == []
 
 
@@ -185,6 +191,69 @@ def test_a_project_that_is_listed_twice_counts_once(client):
 def test_misos_newest_size_counts(client):
     df = client.summary("miso").set_index("project")
     assert df["capacity_mw"]["J2921 at Other_"] == 225
+
+
+# ── How far a project is, and where ─────────────────────────────────────────
+
+
+def test_a_status_means_the_same_in_every_list_and_the_lists_own_word_stays(client):
+    df = client.summary()
+    assert set(df["status"]) <= set(module.STATUSES)
+    own = df.set_index("project")["operator_status"]
+    assert own["J1040 at Wishek Junction 230 kV Substation"] == "Done, Under Construction"
+    assert (own["AIR STATION 1"], own["VULCAN"], own["Tokio Solar"]) == (
+        "In Progress",
+        "",  # California says nothing about an agreement
+        "SS Completed, FIS Started, IA",
+    )
+    assert own["GI-DISIS-2022-41 at Bonny Creek 115 Substation"] == "IA FULLY EXECUTED/ON SUSPENSION"
+    # New York gives numbers. The words are from the notes below its two tables, and a 7 means something else in each
+    assert (own["Homer Solar Energy Center"], own["Vineyard Mid-Atlantic West"]) == (
+        "IA Completed",
+        "Final Decision Period",
+    )
+
+
+def test_an_agreement_on_hold_in_california(client, web, monkeypatch):
+    book = json.loads(json.dumps(BOOKS["caiso"]))
+    rows = book["Grid GenerationQueue"]
+    rows[7][rows[3].index("Suspension Status")] = "Suspended"  # POTENTIA-VIRIDI
+    monkeypatch.setitem(BOOKS, "caiso", book)
+    web.on(LISTS["caiso"][0], workbook("caiso"))
+    row = client.summary("caiso").set_index("project").loc["POTENTIA-VIRIDI"]
+    assert (row["status"], row["operator_status"]) == ("Agreement signed, on hold", "Executed, Suspended")
+
+
+@pytest.mark.parametrize(
+    "icon, studied, status, own",
+    [
+        ("In Progress", "Y", "Study done, no agreement yet", "In Progress"),
+        ("", "Y", "Study done, no agreement yet", "Active"),
+        ("", "N", "Waiting or in study", "Active"),
+    ],
+)
+def test_new_england_shows_the_agreement_as_an_icon(client, web, icon, studied, status, own):
+    page = LISTS["isone"][1].decode()
+    start = page.index("<td>1116</td>")
+    row = page[start : page.index("</tr>", start)]
+    other = row.replace("title='Executed'", f"title='{icon}'")
+    other = other.replace("<td>NR</td> \n<td>Y</td>", f"<td>NR</td> \n<td>{studied}</td>")
+    web.on(LISTS["isone"][0], page.replace(row, other))
+    found = client.summary("isone").set_index("project").loc["SouthCoast Wind 1 (no. 1116)"]
+    assert (found["status"], found["operator_status"]) == (status, own)
+
+
+def test_a_missing_state_is_the_one_of_the_same_owners_other_projects(client):
+    state = client.summary("miso").set_index("project")["state"]
+    assert state["J2100 at ARGENTA - PALISADES 345.0kV"] == state["J2921 at Other_"] == "MI"  # as J3502, of METC
+    assert state["J3443 at Big Stone South - Alexandira 345kV"] == ""  # no other project of Otter Tail to go by
+
+
+def test_a_missing_state_stays_missing_when_the_owner_works_in_several():
+    rows = [("North", "Polk", "IA")] * 9 + [("North", "Polk County", "MN")] + [("South", "Lake", "MI")] * 19
+    rows += [("South", "Bay", "AR"), ("North", "polk", ""), ("South", "Huron", ""), ("", "Lake", ""), ("West", "", "")]
+    df = pd.DataFrame(rows, columns=["transmissionOwner", "county", "state"])
+    assert module._states(df).tolist()[-4:] == ["", "MI", "", ""]  # 90% isn't enough, and 95% is
 
 
 # MISO stores times in UTC. Its midnights, 04:00 in summer and 05:00 in winter, show that its days are Eastern
@@ -238,7 +307,9 @@ def test_a_name_is_one_line(client):
         (["Thermal", ""], "Thermal, fuel not stated"),
         (["Battery/Storage", ""], "Battery"),
         # New York, New England and MISO
-        (["OSW"], "Wind"),
+        (["OSW"], "Offshore Wind"),
+        (["Offshore Wind Turbine"], "Offshore Wind"),
+        (["Onshore Wind Turbine"], "Wind"),
         (["CS"], "Gas"),
         (["SUN BAT"], "Solar + Battery"),
         (["DFO KER NG"], "Gas"),
@@ -304,9 +375,42 @@ def test_size_and_status_narrow_the_list_and_the_largest_comes_first(client):
     assert client.summary(min_mw=99999).empty
 
 
+def test_a_state_goes_by_its_name_or_its_letters(client):
+    assert client.summary(state="Nevada")["project"].tolist() == ["ARES NEVADA"]
+    assert client.summary(state=" nv ")["project"].tolist() == ["ARES NEVADA"]
+    assert client.summary(state="Ohio").empty
+
+
+def test_a_signed_agreement_includes_what_is_on_hold_or_under_construction(client):
+    signed = client.summary(status="agreement signed")
+    assert {"Empire Wind 1", "J2100 at ARGENTA - PALISADES 345.0kV"} <= set(signed["project"])
+    assert set(client.summary(status="on hold")["iso"]) == {"spp"}
+    assert set(client.summary(status="Under Construction")["iso"]) == {"miso", "nyiso"}
+
+
+def test_offshore_wind_is_found_where_it_is_marked(client):
+    marked = {"Empire Wind 1", "Vineyard Mid-Atlantic West"}
+    assert set(client.summary(tech="offshore wind")["project"]) == marked
+    assert marked < set(client.summary(tech="wind")["project"])
+
+
+def test_projects_that_may_belong_to_an_answer_are_not_lost(client):
+    unclear = lambda **question: set(client.summary(**question, unclear=True)["project"].str.split(" ").str[0])
+    assert unclear(state="MI") == {"J4424", "J4299", "J3443"}  # MISO doesn't say where they are, and it has Michigan
+    assert unclear(state="NV") == set()  # it names no project in Nevada, so none of the three is there
+    assert unclear(state="MI", tech="solar") == {"J4424", "J4299", "S1068"}  # J3443 is wind with a battery
+    assert unclear(iso="spp", status="signed") == {"ASGI-2024-024", "ASGI-2024-004"}
+    assert unclear(iso="spp", tech="gas") >= {"GEN-2026-GR1", "ASGI-2024-004"}  # "Thermal", and nothing at all
+    assert unclear() == set()
+
+
 def test_questions_about_things_that_do_not_exist_get_a_helpful_answer(client):
     with pytest.raises(BadQuestion, match="Unknown technology 'fusion'. Choose one of: solar, wind"):
         client.summary(tech="fusion")
+    with pytest.raises(BadQuestion, match="Unknown state 'Ontario'"):
+        client.summary(state="Ontario")
+    with pytest.raises(BadQuestion, match="Unknown status 'finished'. Choose one of: Waiting or in study; Study done"):
+        client.summary(status="finished")
     with pytest.raises(BadQuestion, match="Unknown region 'Ohio'"):
         client.summary("Ohio")
     for iso, words in (("PJM", "no file that a program can download"), ("bpa", "not included"), ("tva", "Tennessee")):
@@ -335,12 +439,25 @@ def test_sums_by_technology_region_and_state(client):
     assert stats["by_iso"] == [{"iso": "caiso", "total_mw": 1272, "projects": 6}]
 
 
-def test_projects_without_a_state_count_in_the_total_but_not_as_a_state(client):
-    df = client.summary("miso")
-    stats = client.stats(df)
-    assert stats["total_mw"] == round(df["capacity_mw"].sum()) > sum(row["total_mw"] for row in stats["by_state"])
-    states = {row["state"] for row in stats["by_state"]}
-    assert {"IA", "LA", "MI", "MS"} <= states and all(len(state) == 2 for state in states)
+def test_projects_without_a_state_have_a_line_of_their_own(client):
+    rows = {row["state"]: row for row in client.stats(client.summary("miso"))["by_state"]}
+    assert {"IA", "LA", "MI", "MS", "not stated"} <= set(rows)
+    assert rows["not stated"] == {"state": "not stated", "total_mw": 2398, "projects": 3}
+
+
+def test_sums_by_status_and_by_planned_year(client):
+    stats = client.stats(client.summary("spp"))
+    assert {row["status"]: row["projects"] for row in stats["by_status"]} == {
+        "Waiting or in study": 5,
+        "Study done, no agreement yet": 2,
+        "Agreement signed": 2,
+        "Agreement signed, on hold": 1,
+        "Not stated": 2,
+    }
+    years = lambda iso: [(row["year"], row["projects"]) for row in client.stats(client.summary(iso))["by_year"]]
+    assert years("spp") == [("already past", 1), ("2027", 2), ("2028", 4), ("2029", 2), ("not stated", 3)]
+    # Harald wanted to run on December 3, and it is December 25. Some lists give only the month, so it isn't past yet
+    assert years("ercot")[0] == ("2026", 1)
 
 
 def test_an_empty_list_has_sums_of_zero(client):
@@ -411,7 +528,7 @@ def test_two_visitors_at_once_read_each_list_once(client, web):
 
 # project | technology | MW | state | region | year
 PLANNED = """
-    Coastal Virginia Offshore Wind (CVOW) Commercial Project | Wind | 2640 | VA | pjm | 2027
+    Coastal Virginia Offshore Wind (CVOW) Commercial Project | Offshore Wind | 2640 | VA | pjm | 2027
     Intermountain Pumped Storage Project | Hydro | 250 | UT | other | 2028
     La Paz Solar Tower | Solar | 200 | AZ | other | 2030
     Sunnyside Solar Energy Center | Battery | 40 | WI | miso | 2026
@@ -448,6 +565,15 @@ def test_planned_plants_say_the_same_as_the_original(eia):
         "Under construction, more than half done",  # (V)
         "Planned, approvals not started",  # (P) Planned for installation, but regulatory approvals not initiated
     ]
+
+
+def test_planned_plants_of_one_place_and_kind_with_their_month(eia):
+    df = eia.planned(state="Wisconsin", tech="battery")
+    assert df[["project", "capacity_mw"]].to_numpy().tolist() == [["Sunnyside Solar Energy Center", 40]]
+    assert f"{df['online_date'][0]:%Y-%m-%d}" == "2026-11-01"
+    assert set(eia.planned("spp")["project"]) >= {"Riverton"} and "Riverton" not in set(eia.planned("pjm")["project"])
+    assert eia.planned(min_mw=1000)["project"].str.contains("Coastal Virginia").all()
+    assert eia.stats(eia.planned())["total_projects"] == len(eia.planned())
 
 
 def test_a_plant_with_many_units_is_one_plant(eia):
