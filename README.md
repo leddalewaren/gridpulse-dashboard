@@ -71,7 +71,7 @@ It's a tool loop on the Claude API with eight tools: demand, demand forecast, wh
 
 A tool that fails sends its error back as the result, so the model can try something else or say what's missing. The tools do the arithmetic, convert the times and say how old each reading is, because that's where the first version went wrong. It called day-old wind "current" and once slipped a decimal place.
 
-After each answer, code compares the figures in it with the tool results. A figure can also follow from others: from a calculation that is written out, as the total of a table, or as the difference or share of two. If one can't be traced, the answer goes back once for a correction. The page prints the tools, the age of their data and the result of that check under the answer. Figures that only the question or an earlier answer has are listed as repeated. When figures in real answers were made wrong on purpose, the check caught about 9 in 10.
+After each answer, code compares the figures in it with the tool results. A figure can also follow from others: from a calculation that is written out, as the total of a table, or as the difference or share of two. If one can't be traced, the answer goes back once for a correction. The page prints the tools, the age of their data and the result of that check under the answer. Figures that only the question or an earlier answer has are listed as repeated. When figures in real answers were made wrong on purpose, the check caught more than 8 in 10.
 
 ## How it fits together
 

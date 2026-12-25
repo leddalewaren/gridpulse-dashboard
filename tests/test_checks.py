@@ -356,3 +356,69 @@ def test_a_long_table_with_one_line_of_titles_is_understood():
     data = [json.dumps({"hourly_history_mw": {"columns": ["hour", "Solar", "renewable_percent"], "rows": rows}})]
     assert check("Solar made 3,100 MW, then 1.1 GW, 4,187 MWh in all, and 38% was renewable.", data)["unsourced"] == []
     assert check("Solar made 38 MW, and 3,100% was renewable.", data)["unsourced"] == ["38 MW", "3,100%"]
+
+
+SUMS = """MISO puts out 899 vs. 127 lbs per MWh, about {} as much, and in ten hours 25,917 × 10 = 259,170 MWh.
+
+| Region | Coal (MW) |
+|---|---|
+| MISO | 17,963 |
+| SPP | 7,954 |
+| MISO + SPP | {} |
+| PJM | 10,859 |
+| Other | 100 |
+| All of them | {} |"""
+
+
+def test_sums_of_sums_and_figures_without_a_unit():
+    coal = [{"region": r, "coal_mw": mw} for r, mw in (("MISO", 17963), ("SPP", 7954), ("PJM", 10859), ("Other", 100))]
+    data = [json.dumps({"co2_lbs_per_mwh": {"MISO": 899, "BPA": 127}}), *(json.dumps(row) for row in coal)]
+    assert check(SUMS.format("7 times", "25,917", "36,876"), data)["unsourced"] == []
+    wrong = check(SUMS.format("9 times", "25,971", "38,676"), data)["unsourced"]
+    assert wrong == ["9 times", "25,971", "38,676"]
+
+
+def test_a_number_can_come_back_without_its_unit():
+    data = [json.dumps({"cents_per_kwh": 16.17})]
+    assert check("At 16.17 ¢/kWh, 12 kWh cost 12 × 16.17 = 194 cents.", data, "What do 12 kWh cost?")["unsourced"] == []
+
+
+def test_a_count_is_no_source_for_a_figure_with_a_unit():
+    data = [json.dumps({"projects_found": 22, "why": "right for 99 of 100 projects", "gusts": "gusts to 41 mph"})]
+    wrong = "The price is $22, the share 99%, and it has 41°F."
+    assert check(wrong, data)["unsourced"] == ["$22", "99%", "41°F"]
+
+
+def test_the_unit_can_stand_over_the_names_of_the_rows():
+    data = [
+        json.dumps(
+            {"zones": [{"zone": "New York City", "price": 8.47, "energy": 7.76, "loss": 0.71}, {"projects": 5.5}]}
+        )
+    ]
+    table = "| $/MWh | Price | Energy | Losses |\n|---|---|---|---|\n| New York City | 8.47 | 7.76 | {} |"
+    assert check(table.format("0.71"), data)["unsourced"] == []
+    assert check(table.format("5.50"), data)["unsourced"] == ["5.50"]
+
+
+def test_a_rounded_sum_has_to_be_called_one():
+    """Among a dozen figures, some two add up to almost any rounded number."""
+    data = [json.dumps({"by_fuel": [{"mw": 8400}, {"mw": 4113}, {"mw": 1019}]})]
+    parts = "Gas makes 8,400 MW and wind 4,113 MW."
+    assert check(f"{parts} Together that is 12.5 GW.", data)["unsourced"] == []
+    assert check(f"{parts} Together that is 12,513 MW.", data)["unsourced"] == []
+    assert check(f"{parts} Solar makes 12.5 GW.", data)["unsourced"] == ["12.5 GW"]
+
+
+def test_names_with_numbers_are_not_figures():
+    assert [f.text for f in find_figures("The largest is GEN-2021-070, 504 MW, at the 345 kV line.")] == ["504 MW"]
+    data = [
+        json.dumps(
+            {
+                "cities": [
+                    {"city": "New York City, NY", "temperature_f": 59.7},
+                    {"city": "Boston, MA", "temperature_f": 61.6},
+                ]
+            }
+        )
+    ]
+    assert check("It was 61.6°F in Boston and 59.7°F in New York.", data)["unsourced"] == []

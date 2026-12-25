@@ -36,7 +36,7 @@ _UNITS = [
     ("celsius", 1, r"°\s?C\b|degrees?\s+C(?:elsius)?\b"),
     ("temperature", 1, r"°|degrees?\b"),
     ("speed", 1, r"mph\b|miles\s+per\s+hour\b"),
-    ("ratio", 1, r"(?:times|x)\b|×"),
+    ("ratio", 1, r"(?:times\b|x\b|×)(?!\s*[\d$(])"),
 ]
 _UNITS = [(kind, factor, re.compile(rf"[\s-]?(?:{unit})", re.IGNORECASE)) for kind, factor, unit in _UNITS]
 
@@ -59,7 +59,7 @@ _TITLES = [(kind, factor, re.compile(pattern, re.IGNORECASE)) for kind, factor, 
 _RULE = re.compile(r"^\s*\|?[\s:|-]*-[\s:|-]*$")  # the line of dashes under the titles
 
 _NUMBER = re.compile(
-    r"(?<![\w.,/])"  # not inside a name such as NP15, and not the tail of a longer number
+    r"(?<![\w.,/])(?<![A-Za-z]-)"  # not inside a name such as NP15 or GEN-2021, and not the tail of a longer number
     r"(?P<sign>[-−]|negative\s+|minus\s+)?"
     r"(?P<dollar>(?:US)?\$)?\s?(?P<sign2>[-−])?"
     r"(?P<digits>\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)"
@@ -92,11 +92,19 @@ _COUNTED = re.compile(
 # The name of a row or a column of a table whose figures are worked out from the others
 _WORKED_OUT = re.compile(
     r"\b(?:gap|change|difference|spread|ratio|total|sum|average|mean|net|minus|less|versus|vs|combined|both|others?"
-    r"|rest|remainder|remaining)\b|Δ|×|÷",
+    r"|rest|remainder|remaining|all|together)\b|Δ|×|÷|(?-i:[A-Z]{3} \+ [A-Z])",
     re.IGNORECASE,
 )
 CLOSE_BY = 500  # characters: about this paragraph and the one before
-_JOINS_RANGE = re.compile(r"^\s*(?:-|–|—|to|and|or|of|,|, and|, or)\s*$", re.IGNORECASE)
+# How a sentence says that a figure is the sum or the difference of others
+_RELATES = re.compile(
+    r"\b(?:more|less|fewer|higher|lower|above|below|over|under|up|down|gap|differ\w*|spread|apart|than|together|total\w*"
+    r"|combined|sum|both|rose|ris\w+|fell|fall\w*|increas\w+|decreas\w+|drop\w*|jump\w*|swing\w*|ramp\w*|climb\w*|net|plus"
+    r"|minus|add\w*|leav\w+|left|remain\w*|rest|another|extra|clears?|beats?|chang\w+|grew|warmer|colder|cheaper|dearer"
+    r"|wider?|largest|steepest|excluding|without|after|deduct\w*|subtract\w*|import\w*|export\w*|away|short|shy|room|margin|headroom)\b|[+−×÷=Δ]",
+    re.IGNORECASE,
+)
+_JOINS = re.compile(r"^\s*(?:-|–|—|to|and|or|of|vs\.?|versus|against|,|, and|, or)\s*$", re.IGNORECASE)
 _EXAMPLE = re.compile(
     r"for example|for instance|\be\.g\.|suppose|imagine|hypothetical|let's say|say a\b", re.IGNORECASE
 )
@@ -162,6 +170,8 @@ def _cells(text: str) -> list[Cell]:
                     next(((kind, factor) for kind, factor, pattern in _TITLES if pattern.search(title)), None)
                     for title in titles
                 ]
+                # "$/MWh" over the names of the rows goes for every column that has no unit of its own
+                units[2:] = [unit or units[1] for unit in units[2:]]
             else:
                 start, row_name = at, parts[1]
                 for column, part in enumerate(parts):
@@ -194,10 +204,10 @@ def find_figures(answer: str) -> list[Figure]:
             kind, factor = "price", 1
         found.append({"match": match, "end": end, "kind": kind, "factor": factor})
 
-    # In "between 35 and 42 GW" the first number takes the unit of the second.
+    # In "between 35 and 42 GW" and in "35 vs. 42 GW" the first number takes the unit of the second.
     for current, following in zip(reversed(found[:-1]), reversed(found[1:]), strict=True):
         between = text[current["end"] : following["match"].start()]
-        if current["kind"] is None and following["kind"] and _JOINS_RANGE.match(between):
+        if current["kind"] is None and following["kind"] and _JOINS.match(between):
             current["kind"], current["factor"] = following["kind"], following["factor"]
 
     cells = _cells(text)
@@ -209,6 +219,8 @@ def find_figures(answer: str) -> list[Figure]:
             kind, factor = cell.unit
         digits = match["digits"]
         value = float(digits.replace(",", ""))
+        if re.match(r"0\d", digits):  # the end of a name such as GEN-2021-070
+            continue
         if kind is None:  # a bare number counts only if it looks like a reading
             after = text[match.end() : match.end() + 1]
             a_year = re.fullmatch(r"(?:19|20)\d\d", digits)
@@ -247,7 +259,7 @@ _FIELD_KINDS = [  # the first match on the field name wins
     (re.compile(r"_f$|temp"), "temperature", 1),
     (re.compile(r"(^|_)gwh?$"), "power", 1000),
     (re.compile(r"(^|_)mwh?$|capacity"), "power", 1),
-    (re.compile(r"price|lmp|congestion|spread|average$|highest$|lowest$"), "price", 1),
+    (re.compile(r"price|lmp|congestion|spread|usd|^energy$|^loss$|average$|highest$|lowest$"), "price", 1),
 ]
 
 
@@ -278,7 +290,8 @@ class Facts:
         full = lambda name: name if _kind_of(name)[0] != "any" or not field else f"{name}_{field}"
         if isinstance(data, dict):
             if isinstance(data.get("city"), str):
-                self.cities.setdefault(data["city"].partition(",")[0], set()).update(_temperatures(data))
+                name = data["city"].partition(",")[0].replace("New York City", "New York")
+                self.cities.setdefault(name, set()).update(_temperatures(data))
             for name, value in data.items():
                 self._read(value, full(name))
         elif isinstance(data, list):
@@ -295,7 +308,10 @@ class Facts:
         elif isinstance(data, str):
             for figure in find_figures(data):
                 self.values.setdefault(figure.kind, set()).add(figure.value)
-            for digits in re.findall(r"(?<![\w.])\d[\d,]*(?:\.\d+)?", _NOT_A_FIGURE.sub(" ", data)):
+            rest = _plain(data)
+            for figure in find_figures(data):
+                rest = rest.replace(figure.text, " ")
+            for digits in re.findall(r"(?<![\w.])\d[\d,]*(?:\.\d+)?", _NOT_A_FIGURE.sub(" ", rest)):
                 self.values.setdefault("any", set()).add(float(digits.rstrip(",").replace(",", "")))
 
     def hold(self, figure: Figure) -> bool:
@@ -307,7 +323,7 @@ class Facts:
             candidates = [value for values in self.values.values() for value in values]
             scales = (1, 1000)  # a table column headed "GW" can hide the unit
         else:
-            candidates = [*self.values.get(figure.kind, ()), *self.values.get("any", ())]
+            candidates = self.values.get(figure.kind, ())
             scales = (1,)
         return any(
             abs(abs(figure.value) * scale - abs(value)) < figure.slack * scale
@@ -372,9 +388,12 @@ def _is(figure: Figure, value: float, slack: float = 0.0) -> bool:
 
 
 def _same(figure: Figure, other: Figure) -> bool:
-    """True if it is the other one, maybe with fewer digits. Without units, 7,000 Btu/kWh are also 7.0 MMBtu/MWh."""
-    by_thousands = figure.kind == other.kind == "any" and _is(figure, other.value / 1000)
-    return _is(figure, other.value) or by_thousands
+    """
+    True if it is the other one, maybe with fewer digits. Without a unit it can also be the other one's bare number, as
+    in 12 × 16.17 after 16.17 ¢/kWh, or a thousandth of it: 7,000 Btu/kWh are 7.0 MMBtu/MWh.
+    """
+    bare = figure.kind == "any" and (_is(figure, other.value / other.factor) or _is(figure, other.value / 1000))
+    return _is(figure, other.value) or bare
 
 
 def _calculate(numbers: list[float], steps: list[str], in_order: bool) -> float:
@@ -440,7 +459,8 @@ def _is_result(figure: Figure, results: list[tuple[bool, float, float]]) -> bool
 
 def _is_from_two(figure: Figure, first: Figure, second: Figure) -> bool:
     """True if these two give it: as a sum, a difference, a share, a change or a ratio, or as energy times price."""
-    if _alike(figure, first, second):
+    exact = figure.slack <= abs(figure.value) / 1000  # 24,975 is no accident, but 25 can be
+    if _alike(figure, first, second) and (exact or figure.cell or _RELATES.search(figure.sentence)):
         slack = first.slack + second.slack
         if _is(figure, first.value + second.value, slack) or _is(figure, first.value - second.value, slack):
             return True
@@ -455,6 +475,10 @@ def _is_from_two(figure: Figure, first: Figure, second: Figure) -> bool:
         cost = figure.value / 1000 if re.search(r"cent|¢", figure.text) else figure.value
         return abs(cost - first.value * second.value) <= abs(cost) * figure.slack / abs(figure.value or 1)
     return False
+
+
+def _is_from_pair(figure: Figure, first: Figure, second: Figure) -> bool:
+    return _is_from_two(figure, first, second) or _is_from_two(figure, second, first)
 
 
 def _adds_up(figure: Figure, line: list[Figure]) -> bool:
@@ -482,16 +506,19 @@ def _is_from_a_table(figure: Figure, known: list[Figure]) -> bool:
         if not there:
             continue
         if not here or here.table != there.table:
-            if not there.sum_row:
-                columns.setdefault((there.table, there.column), []).append(other)
-        elif here.sum_row and not there.sum_row and there.column == here.column and there.row < here.row:
+            columns.setdefault((there.table, there.column), []).append(other)
+        elif here.sum_row and there.column == here.column and there.row < here.row:
             above.append(other)
-        elif here.sum_column and not there.sum_column and there.row == here.row and there.column < here.column:
+        elif here.sum_column and there.row == here.row and there.column < here.column:
             before.append(other)
-    for line in (above, before):
-        if len(line) == 2 and (_is_from_two(figure, *line) or _is_from_two(figure, *line[::-1])):
-            return True
-    return any(_adds_up(figure, line) for line in (above, before, *columns.values()))
+    # A row called "Other" can be a reading or a remainder, so each line is tried with such rows and without them
+    lines = [above, before, *columns.values()]
+    lines += [[o for o in line if not (o.cell.sum_column if line is before else o.cell.sum_row)] for line in lines]
+    if any(
+        len(line) == 2 and here and here.table == line[0].cell.table and _is_from_pair(figure, *line) for line in lines
+    ):
+        return True
+    return any(_adds_up(figure, line) for line in lines)
 
 
 def _follows_from(figure: Figure, known: list[Figure]) -> bool:
