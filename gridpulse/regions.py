@@ -87,7 +87,7 @@ _PLACES = {
     "nyiso": "New York",
     "isone": "New England",
     "spp": "the Great Plains",
-    "bpa": "the Pacific Northwest",
+    "bpa": "part of the Pacific Northwest",
 }
 
 # Large cities spread over each main region. The demand forecast uses their average, which made its error 15%
