@@ -7,10 +7,11 @@ import pytest
 
 from gridpulse import GridPulse, day_ahead, fuels, prices, tools
 from gridpulse._http import SourceError
+from gridpulse._time import to_local
 from gridpulse.checks import check
 from gridpulse.nws import EVENTS
 from gridpulse.nyiso import ZONES
-from gridpulse.regions import MAIN
+from gridpulse.regions import MAIN, REGIONS
 from gridpulse.tools._shared import COVERS, kind_of
 from gridpulse.tools.generation import _OWN_HOURS
 from tests.grid import NOW, Grid, demand_rows, generation
@@ -221,6 +222,28 @@ def test_each_day_says_how_far_off_the_operator_was(use):
     misses = [94760 - 100 * hours_ago - 93600 for hours_ago in range(20, 44)]
     assert wednesday["operator_forecast_average_miss_mw"] == round(sum(map(abs, misses)) / 24)
     assert wednesday["operator_forecast_demand_was_above_it_by_mw_on_average"] == round(sum(misses) / 24)
+
+
+def test_a_missing_hour_and_a_changed_clock_are_no_trap(use, clock_at):
+    """With an hour missing, the change from "the hour before" covered two. And 6 PM stood beside 7 PM in November."""
+
+    class Gap(Grid):
+        def load(self, iso="all", hours=48):
+            rows = pd.DataFrame(demand_rows("pjm", 94760.0, 93600.0))
+            return rows[rows["datetime"] != pd.Timestamp("2026-12-25 00:00")]
+
+    assert use("get_demand", Gap(), iso="pjm")["newest"]["change_from_the_hour_before_mw"] is None
+
+    class Autumn(Grid):
+        def load(self, iso="all", hours=48):
+            times = pd.date_range("2026-10-31 05:00", "2026-11-02 23:00", freq="h")  # the clocks go back on Nov 1
+            local = [pd.Timestamp(to_local(t, "America/New_York")).hour for t in times]
+            return pd.DataFrame({"datetime": times, "iso": "pjm", "type": "Demand", "mw": [1000.0 + h for h in local]})
+
+    clock_at("2026-11-02 23:30")
+    days = use("get_demand", Autumn(), iso="pjm")["days"]
+    assert [day["hours"] for day in days] == [18, 25, 24]
+    assert [day["at_the_newest_readings_hour_mw"] for day in days] == [1018, 1018, 1018]  # 6 PM on all three days
 
 
 def test_the_days_are_there_for_a_short_question_too(use):
@@ -589,7 +612,15 @@ def test_which_region_is_closest_to_its_record(use):
     result = use("get_demand", iso="all")
     assert result["closest_to_its_record"]["of_the_eight_main_regions"] == {"region": "SPP", "percent_of_record": 64.7}
     assert list(result["percent_of_record_in_order"]) == ["SPP", "ERCOT", "PJM"]
-    assert result["sums_of_the_newest_hours_mw"]["the_eight_main_regions"] == 94760 + 57885 + 37500
+    # Five of the eight have no reading here, and a sum of three would look like a drop
+    assert result["sums_of_the_newest_hours_mw"]["the_eight_main_regions"] is None
+
+    class Whole(Grid):
+        def load(self, iso="all", hours=48):
+            return pd.DataFrame([row for key in REGIONS for row in demand_rows(key, 1000.0, 1100.0)])
+
+    sums = use("get_demand", Whole(), iso="all")["sums_of_the_newest_hours_mw"]
+    assert sums == {"the_seven_markets": 7000, "the_eight_main_regions": 8000, "the_ten_utilities": 10000}
 
 
 def test_a_region_says_what_it_is(use):
@@ -706,7 +737,7 @@ def test_prices_that_are_not_out_yet_come_with_the_time_they_usually_do(use):
     r = use("get_day_ahead_prices", iso="ercot")
     assert r["today"]["average_price"] == 14 and r["tomorrow"] == (
         "GridPulse has no prices for Fri Dec 25 yet. They usually come out on Thu Dec 24 between 12:30 and 1:00 PM "
-        "Central time"
+        "Central time. Later than that, the source is late or didn't answer"
     )
 
 
@@ -805,6 +836,10 @@ def test_the_check_follows_an_answer_about_tomorrow(use):
 
 def city(result, name):
     return next(row for row in result["cities"] if row["city"] == name)
+
+
+def test_a_ranking_names_the_regions_that_sent_nothing(use):
+    assert "No reading from ERCOT, MISO, NYISO, ISO-NE, SPP, BPA" in use("get_fuel_mix", iso="all")["missing"]
 
 
 def test_the_warmest_and_the_coldest_city_are_named(use):

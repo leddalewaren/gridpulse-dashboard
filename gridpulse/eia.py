@@ -164,7 +164,11 @@ def _by_fuel(raw: pd.DataFrame, by: str) -> pd.DataFrame:
     rows = raw.assign(mwh=pd.to_numeric(raw["generation"], errors="coerce") * 1000)
     wide = rows.pivot_table(index=by, columns="fueltypeid", values="mwh", aggfunc="sum").fillna(0)
     known = wide.reindex(columns=list(STATE_FUELS), fill_value=0).rename(columns=STATE_FUELS)
-    known["OTH"] = (wide["ALL"] - known.sum(axis=1)).clip(lower=0)  # what is pumped uphill can make it negative
+    # What EIA doesn't publish by fuel ends up here, and what is pumped uphill can make it negative
+    known["OTH"] = (wide["ALL"] - known.sum(axis=1)).clip(lower=0)
+    # Without the total of a month, a sum over the year would be wrong. In 2026 that was so for Washington, D.C.
+    totals = rows[(rows["fueltypeid"] == "ALL") & rows["mwh"].notna()].groupby(by)["period"].nunique()
+    known = known[totals.reindex(known.index) == (rows["period"].nunique() if by == "location" else 1)]
     return known.melt(ignore_index=False, var_name="fuel_code", value_name="mwh").reset_index()
 
 
@@ -179,7 +183,7 @@ class EIAClient(Source):
         in California and in the Lower 48 is what EIA says.
         """
         # The key travels as a header. In the address it would show up in logs and error messages.
-        super().__init__(timeout=20, headers={"X-Api-Key": api_key})
+        super().__init__(timeout=20, headers={"X-Api-Key": api_key}, follow_redirects=False)
         self._california = california
 
     # ── Asking ────────────────────────────────────────────────────────────

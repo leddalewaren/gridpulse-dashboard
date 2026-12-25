@@ -100,6 +100,7 @@ def demand(gp: GridPulse, iso="all", hours=None, day=None, by_year=False) -> dic
     if demand.empty:
         return {"error": f"There is no recent demand for {region.name}"}
     newest = demand.iloc[-1]
+    before = history[history["datetime"] == newest["datetime"] - HOUR]["mw"]  # none if that hour is missing
 
     def point(row) -> dict:
         return {"mw": rounded(row["mw"]), "time": clock(row["datetime"], region.tz)}
@@ -121,9 +122,7 @@ def demand(gp: GridPulse, iso="all", hours=None, day=None, by_year=False) -> dic
         "newest": {
             "demand_mw": rounded(newest["mw"]),
             "demand_gw": rounded(newest["mw"] / 1000, 1),
-            "change_from_the_hour_before_mw": rounded(newest["mw"] - demand.iloc[-2]["mw"])
-            if len(demand) > 1
-            else None,
+            "change_from_the_hour_before_mw": rounded(newest["mw"] - before.iloc[0]) if len(before) else None,
             **against_forecast(newest["mw"], newest["datetime"]),
             "percent_of_record": rounded(newest["mw"] / region.record_mw * 100, 1),
             **when_read(newest["datetime"], key),
@@ -196,7 +195,8 @@ def _whole_days(history: pd.DataFrame, tz: str, expected: dict | None = None) ->
     now = history["datetime"].iloc[-1]
     middle = history["datetime"] - pd.Timedelta(minutes=30)  # the hour that ends at midnight is still that day's
     local = pd.Series([to_local(moment, tz) for moment in middle], index=history.index)
-    at_this_hour = ((now - history["datetime"]) / pd.Timedelta(hours=1)) % 24 == 0
+    hour = to_local(now, tz).hour  # on the clock, because a day can have 23 or 25 hours
+    at_this_hour = pd.Series([to_local(moment, tz).hour == hour for moment in history["datetime"]], index=history.index)
     days = []
     for _, hours in history.groupby(local.dt.date):
         top = hours.loc[hours["mw"].idxmax()]
@@ -226,6 +226,7 @@ def _past_day(gp: GridPulse, key: str, day) -> dict:
     if key == "all":
         raise BadQuestion("A past day is there for one region at a time, or for us48")
     region, date = EVERYWHERE[key], pd.to_datetime(str(day), errors="coerce")
+    date = date if pd.isna(date) else date.tz_localize(None).normalize()  # "2025-12-25T17:00Z" is a day too
     if pd.isna(date) or not FIRST_DAY <= date.date() <= to_local(utc_now(), region.tz).date():
         raise BadQuestion(f"Choose a day from {FIRST_DAY} until today, written like 2025-12-25")
     midnight, next_midnight = to_utc([date, date + pd.Timedelta(days=1)], region.tz)
@@ -330,6 +331,10 @@ def _demand_everywhere(gp: GridPulse) -> dict:
             "percent_of_record": rounded(shares.max(), 1),
         }
 
+    def together_mw(keys) -> int | None:
+        """The sum, if every one has a reading. With one missing it would look like a drop."""
+        return rounded(now[now["iso"].isin(list(keys))]["mw"].sum()) if set(keys) <= set(now["iso"]) else None
+
     def against_forecast(key: str) -> dict | str:
         if demand_model.operator_gap(key):
             return "can't be compared: the forecast at EIA doesn't measure the same thing as the demand"
@@ -383,9 +388,9 @@ def _demand_everywhere(gp: GridPulse) -> dict:
         if total
         else None,
         "sums_of_the_newest_hours_mw": {
-            "the_seven_markets": rounded(now[now["iso"].isin(MARKETS)]["mw"].sum()),
-            "the_eight_main_regions": rounded(now[now["iso"].isin(MAIN)]["mw"].sum()),
-            "the_ten_utilities": rounded(now[~now["iso"].isin(MAIN)]["mw"].sum()),
+            "the_seven_markets": together_mw(MARKETS),
+            "the_eight_main_regions": together_mw(MAIN),
+            "the_ten_utilities": together_mw([key for key in REGIONS if key not in MAIN]),
         },
         "percent_of_record_in_order": {
             row["region"]: row["percent_of_record"]

@@ -113,7 +113,7 @@ def _made_in(gp: GridPulse, state: str) -> dict | str:
         "percent_by_fuel": {row.fuel: rounded(row.mwh / sums["total_mwh"] * 100, 1) for row in made.itertuples()},
         "renewable_percent": sums["renewable_pct"],
         "carbon_free_percent": sums["carbon_free_pct"],
-        "without": "solar panels on roofs",
+        "without": "solar panels on roofs. What EIA doesn't publish by fuel is in Other",
     }
 
 

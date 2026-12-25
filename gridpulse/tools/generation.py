@@ -69,6 +69,12 @@ _EIA_HAS = {
 }
 
 
+def _silent(df: pd.DataFrame) -> str | None:
+    """Which regions sent nothing. Without this they would be missing from a ranking without a word."""
+    names = [region.label for key, region in REGIONS.items() if key not in set(df["iso"])]
+    return f"No reading from {', '.join(names)} right now" if names else None
+
+
 def _beside(sums) -> dict:
     """Demand, net load and net imports for the time of the generation. What the source doesn't give is left out."""
     return {name: rounded(sums[name]) for name in fuels.BESIDE if not pd.isna(sums[name])}
@@ -117,6 +123,8 @@ def fuel_mix(gp: GridPulse, iso="all", hours=None) -> dict:
         "typical, daily or yearly share. Hydro includes pumped storage in PJM, MISO and ISO-NE's own feed, which don't "
         "report it apart. ISO-NE's shows only what batteries give back.",
     }
+    if key == "all" and (silent := _silent(df)):
+        result["missing"] = silent
     if hours > 1 and key != "all":
         try:
             result |= _past_generation(gp, key, hours)
@@ -180,6 +188,9 @@ def _past_generation(gp: GridPulse, key: str, hours: int) -> dict:
             "renewable_percent": sums["renewable_percent"],
             "percent_by_fuel": {name: rounded(sums[name] / sums["total"] * 100, 1) for name in names},
         }
+    short = [day for day, rows in days.items() if rows["datetime"].nunique() < 24]
+    if short:  # or it is the day in spring that has 23
+        notes += f" {' and '.join(short)} has only 23 hours in the data, so its energy is a little low."
     return result | {"history_notes": notes}
 
 

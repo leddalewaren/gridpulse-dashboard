@@ -311,6 +311,14 @@ def test_regions_without_generation_at_eia_do_not_spoil_the_others():
     assert gp.renewable_summary().set_index("iso")["renewable_pct"].to_dict() == {"caiso": 25.0}
     assert gp.generation_now("caiso")["mwh"].sum() == 400  # read from the same copy, not asked for again
 
+    class Back(Feed):  # EIA was late once, and for minutes there was "no generation data" for PJM
+        def fuel_mix(self, iso, hours):
+            now = pd.DataFrame({"COL": 700.0}, index=[pd.Timestamp("2026-12-25 01:00")])
+            return fuels.tabulate(now, iso, "EIA", "hourly")
+
+    gp._eia = Back()
+    assert gp.generation_now("pjm")["mwh"].sum() == 700
+
 
 class Source:
     """Plays an operator or EIA. It has the last `hours` hours, and notes what it is asked for."""

@@ -53,6 +53,10 @@ def _city_weather(key: str, city: City, now: dict | None, ahead: dict) -> dict:
     return {"city": f"{city.name}, {city.state}", "region": region, **(reading or {}), **ahead}
 
 
+def _end(row) -> str:
+    return "further notice" if pd.isna(row.until) else clock(row.until, row.tz)
+
+
 def _alerts_in(table: pd.DataFrame, state: str) -> dict:
     """Everything for one state. Each line has its own places and times, because a town is only in some of them."""
     lines = [
@@ -60,7 +64,7 @@ def _alerts_in(table: pd.DataFrame, state: str) -> dict:
             "alert": row.event,
             "in": ", ".join(row.areas),
             "from": clock(row.begins, row.tz) if row.begins > utc_now() else "now",
-            "until": clock(row.until, row.tz),
+            "until": _end(row),
         }
         for row in table.itertuples()
     ]
@@ -79,7 +83,7 @@ def _warnings(table: pd.DataFrame) -> dict:
     def in_force(row) -> str:  # "2 areas (Knox, Waldo), from 9:00 PM EST on Dec 25 until 7:00 AM EST on Dec 26"
         names = f" ({', '.join(row.names)})" if row.names and row.areas <= 3 else ""
         begins = f", from {clock(row.begins, row.tz)}" if row.begins > utc_now() else ""
-        return f"{row.areas} area{'s' if row.areas > 1 else ''}{names}{begins} until {clock(row.until, row.tz)}"
+        return f"{row.areas} area{'s' if row.areas > 1 else ''}{names}{begins} until {_end(row)}"
 
     kinds = ", ".join(dict.fromkeys(event.rsplit(" ", 1)[0].lower() for event in EVENTS))
     return {

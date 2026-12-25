@@ -4,6 +4,7 @@ import datetime as dt
 import threading
 import time
 
+import httpx
 import pandas as pd
 import pytest
 
@@ -466,6 +467,32 @@ def test_the_year_that_is_not_over_is_compared_with_the_same_days(web, clock_at)
     assert df["year"].tolist() == [2024, 2025] and df["twh"].tolist() == [366.0, 66.0]  # 31 + 28 days, and March 1
     assert df["last_day"].dt.strftime("%Y-%m-%d").tolist() == ["2024-12-31", "2025-03-01"]
     assert pd.isna(df["change_pct"][0]) and df["change_pct"][1] == 8.2  # 60 days with 1,100 against 61 with 1,000
+
+
+def test_the_key_never_follows_a_redirect(web, clock_at):
+    clock_at(NOW)
+    web.on("api.eia.gov", httpx.Response(302, headers={"location": "https://elsewhere.example/x"}))
+    with pytest.raises(SourceError, match="error 302"):
+        EIAClient(KEY).state_generation()
+    assert not web.asked("elsewhere.example")
+
+
+def test_a_place_without_the_total_of_a_month_is_left_out(web, clock_at):
+    """Washington, D.C. had 53% renewable power, because the gas of four months and one total were missing."""
+    clock_at(NOW)
+    months = [f"2026-{m:02d}" for m in range(10, 0, -1)] + ["2025-12", "2025-11"]
+    rows = [
+        {
+            "period": p,
+            "location": place,
+            "fueltypeid": "ALL",
+            "generation": None if (place, p) == ("DC", "2026-10") else "5",
+        }
+        for place in ("DC", "OK")
+        for p in months
+    ]
+    web.on("electric-power-operational-data", {"response": {"total": str(len(rows)), "data": rows}})
+    assert set(EIAClient(KEY).state_generation()["iso"]) == {"OK"}
 
 
 def test_every_year_of_one_state(web, clock_at):

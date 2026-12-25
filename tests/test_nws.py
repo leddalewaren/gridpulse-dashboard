@@ -83,6 +83,28 @@ def test_one_state_has_every_kind_of_alert_each_with_its_own_times(web, clock_at
     ]
 
 
+def test_a_warning_goes_on_when_its_message_has_expired(web, clock_at):
+    """On December 25, 2026, a flood warning in Illinois was missing, because the next message about it was late."""
+    clock_at("2026-12-25 13:30")
+
+    def message(code, event="Flood Warning", ends="2026-12-26T09:00:00-06:00"):
+        about = warning(event, ["ILC025"], ends, expires="2026-12-25T07:00:00-06:00")  # half an hour ago
+        about["properties"]["parameters"] = {"VTEC": [f"/O.{code}.KILX.FL.W.0043.261225T0600Z-261226T1500Z/"]}
+        return about
+
+    web.on(
+        "api.weather.gov",
+        {"features": [message("NEW"), message("UPG", "Flood Watch"), message("CAN", "Wind Advisory")]},
+    )
+    (row,) = NWSClient().in_state("IL").to_dict("records")
+    assert (row["event"], row["until"]) == ("Flood Warning", T("2026-12-26 15:00"))
+
+    nws._state_cache.clear()
+    web.on("api.weather.gov", {"features": [message("EXT", ends=None)]})  # a river that stays high
+    (row,) = NWSClient().in_state("IL").to_dict("records")
+    assert pd.isna(row["until"])  # and not the end of the message, which can lie before the beginning
+
+
 def test_the_areas_of_a_warning_have_their_names(service, web):
     def alert(codes, places):
         ends = {"ends": "2026-12-26T07:00:00-05:00", "expires": "2026-12-26T07:00:00-05:00"}

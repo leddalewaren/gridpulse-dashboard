@@ -232,7 +232,7 @@ def _settled_days(df: pd.DataFrame, key: str, by_hour: bool = False) -> dict:
         "today": _settled_day(df, key, today, by_hour) or f"GridPulse has no prices for {name(today)}",
         "tomorrow": _settled_day(df, key, tomorrow, by_hour)
         or f"GridPulse has no prices for {name(tomorrow)} yet. They usually come out on {name(today)} "
-        f"{day_ahead.COME_OUT[key]}",
+        f"{day_ahead.COME_OUT[key]}. Later than that, the source is late or didn't answer",
     }
 
 

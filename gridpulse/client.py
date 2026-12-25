@@ -181,7 +181,7 @@ class GridPulse:
         """
         key = region_key(iso)
         everywhere = _generation_cache.fresh("all")  # so that one region and all of them never disagree
-        if key in REGIONS and everywhere is not None:
+        if key in REGIONS and everywhere is not None and (everywhere["iso"] == key).any():
             return everywhere[everywhere["iso"] == key].reset_index(drop=True)
         return _generation_cache.get(key, lambda: self._newest_generation(list(REGIONS) if key == "all" else [key]))
 
