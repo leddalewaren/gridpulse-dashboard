@@ -131,6 +131,8 @@ def newest_prices(gp: GridPulse, iso="all") -> dict:
             **when_read(group["datetime"].max(), market),
         }
         parts = [part for part in zones.columns if part in PRICE_PARTS and zones[part].notna().any()]
+        if parts:
+            entry["average_is_made_of"] = {f"{part}_usd": rounded(group[part].mean(), 2) for part in parts}
         gaps = {f"{part}_usd": rounded(top[part] - bottom[part], 2) for part in parts}
         if any(gaps.values()):  # one model got the sign of the losses wrong when it had to take them apart itself
             entry["spread_is_made_of"] = {part: gap for part, gap in gaps.items() if gap is not None}

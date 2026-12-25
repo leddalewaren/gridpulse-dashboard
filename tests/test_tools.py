@@ -443,6 +443,8 @@ def test_californias_carbon_market_is_a_part_of_its_price(use, monkeypatch):
     monkeypatch.setattr(Grid, "lmp", lambda self, iso: prices.table(rows, "caiso", "real-time, 5-min"))
     (market,) = use("get_lmp", iso="caiso")["markets"]
     assert market["zones"][0]["greenhouse_gas"] == 12.18 and "carbon market" in market["zones_note"]
+    (one_of_all,) = use("get_lmp", iso="all")["markets"]  # for "why does power cost more in California?"
+    assert one_of_all["average_is_made_of"]["greenhouse_gas_usd"] == 12.18 and "zones" not in one_of_all
     result = [json.dumps(market)]
     assert check("Of the $40.27/MWh, $12.18 is for carbon.", result)["unsourced"] == []
 
@@ -452,7 +454,8 @@ def test_a_market_without_parts_has_no_empty_ones(use, monkeypatch):
         {"datetime": pd.Timestamp("2026-12-25 02:00"), "zone": zone, "lmp": p} for zone, p in (("A", 9.0), ("B", 5.0))
     ]
     monkeypatch.setattr(Grid, "lmp", lambda self, iso: prices.table(rows, "ercot", "real-time, 15-min"))
-    assert "spread_is_made_of" not in use("get_lmp", iso="ercot")["markets"][0]
+    market = use("get_lmp", iso="ercot")["markets"][0]
+    assert "spread_is_made_of" not in market and "average_is_made_of" not in market
 
 
 def test_comparing_markets_names_the_ones_that_are_missing_and_why(use):
