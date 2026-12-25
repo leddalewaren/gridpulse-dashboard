@@ -45,21 +45,30 @@ def test_the_text_has_the_time_on_the_regions_clock_and_the_record():
 
 
 def test_demand_the_operator_did_not_expect():
-    more, less = rules.from_demand(load("pjm", 0.55, 0.5)), rules.from_demand(load("pjm", 0.5, 0.55))
+    more, less = rules.from_demand(load("ercot", 0.55, 0.5)), rules.from_demand(load("ercot", 0.5, 0.55))
     assert (
-        headlines(more) == ["Demand in the Mid-Atlantic (PJM) is 10% higher than its operator expected"]
+        headlines(more) == ["Demand in Texas (ERCOT) is 10% higher than its operator expected"]
         and more[0]["level"] == "warning"
     )
     assert (
-        headlines(less) == ["Demand in the Mid-Atlantic (PJM) is 9% lower than its operator expected"]
+        headlines(less) == ["Demand in Texas (ERCOT) is 9% lower than its operator expected"]
         and less[0]["level"] == "info"
     )
-    assert not rules.from_demand(load("pjm", 0.5, 0.51))
+    assert not rules.from_demand(load("ercot", 0.5, 0.51))
 
 
 def test_forecasts_that_measure_something_else_are_never_compared():
     """At EIA, SPP's forecast is always about 10% above its demand. The first version warned about it every day."""
     assert not rules.from_demand(load("spp", 0.5, 0.56))
+
+
+def test_a_steady_gap_between_forecast_and_demand_is_no_surprise():
+    """At EIA, the Midwest's forecast is 2% above demand in every usual hour."""
+    assert not rules.from_demand(load("miso", 0.50, 0.53))  # 5.7% below the forecast, and 3.6% beyond what is usual
+    signal = rules.from_demand(load("miso", 0.50, 0.55))[0]
+    assert signal["headline"] == "Demand in the Midwest (MISO) is 7% lower than its operator expected"
+    assert signal["detail"].endswith("a day-ahead forecast of 66.9 GW, which is usually 2.2% above demand.")
+    assert rules.from_demand(load("ercot", 0.5, 0.55))[0]["detail"].endswith("a day-ahead forecast of 50.1 GW.")
 
 
 def test_small_utilities_do_not_fill_the_list():

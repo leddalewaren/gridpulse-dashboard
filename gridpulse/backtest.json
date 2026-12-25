@@ -4,7 +4,7 @@
  "to": "Dec 16, 2026",
  "regions": {
   "caiso": {
-   "error_day_1": 3.0,
+   "error_day_1": 2.9,
    "error_day_2": 4.7,
    "range_80_day_1": 4.5,
    "range_80_day_2": 7.4,
@@ -13,19 +13,23 @@
    "yesterday_day_2": 9.5,
    "last_week_day_1": 7.9,
    "last_week_day_2": 8.9,
-   "operators_day_1": 2.2
+   "operators_day_1": 2.1,
+   "error_day_1_beside_operators": 2.9,
+   "operators_as_listed_day_1": 2.2
   },
   "ercot": {
-   "error_day_1": 2.4,
+   "error_day_1": 2.3,
    "error_day_2": 3.5,
-   "range_80_day_1": 3.6,
+   "range_80_day_1": 3.5,
    "range_80_day_2": 5.3,
    "bias": 0.1,
    "yesterday_day_1": 4.6,
    "yesterday_day_2": 7.2,
    "last_week_day_1": 7.2,
    "last_week_day_2": 8.1,
-   "operators_day_1": 1.8
+   "operators_day_1": 1.8,
+   "error_day_1_beside_operators": 2.3,
+   "operators_as_listed_day_1": 1.8
   },
   "miso": {
    "error_day_1": 1.9,
@@ -37,31 +41,37 @@
    "yesterday_day_2": 6.4,
    "last_week_day_1": 7.0,
    "last_week_day_2": 7.0,
-   "operators_day_1": 2.6
+   "operators_day_1": 1.5,
+   "error_day_1_beside_operators": 1.9,
+   "operators_as_listed_day_1": 2.6
   },
   "pjm": {
    "error_day_1": 2.3,
    "error_day_2": 2.7,
-   "range_80_day_1": 3.9,
+   "range_80_day_1": 3.8,
    "range_80_day_2": 4.4,
    "bias": 0.8,
    "yesterday_day_1": 5.5,
    "yesterday_day_2": 7.8,
    "last_week_day_1": 9.1,
    "last_week_day_2": 8.3,
-   "operators_day_1": 2.5
+   "operators_day_1": 2.2,
+   "error_day_1_beside_operators": 2.3,
+   "operators_as_listed_day_1": 2.5
   },
   "nyiso": {
    "error_day_1": 2.8,
    "error_day_2": 3.7,
-   "range_80_day_1": 4.4,
+   "range_80_day_1": 4.3,
    "range_80_day_2": 5.5,
    "bias": 0.8,
    "yesterday_day_1": 6.4,
    "yesterday_day_2": 8.8,
    "last_week_day_1": 11.1,
    "last_week_day_2": 9.3,
-   "operators_day_1": 2.8
+   "operators_day_1": 2.1,
+   "error_day_1_beside_operators": 2.8,
+   "operators_as_listed_day_1": 2.8
   },
   "isone": {
    "error_day_1": 4.1,
@@ -73,31 +83,37 @@
    "yesterday_day_2": 9.9,
    "last_week_day_1": 12.6,
    "last_week_day_2": 11.2,
-   "operators_day_1": 3.3
+   "operators_day_1": 3.0,
+   "error_day_1_beside_operators": 4.1,
+   "operators_as_listed_day_1": 3.3
   },
   "spp": {
    "error_day_1": 2.2,
    "error_day_2": 3.4,
-   "range_80_day_1": 3.5,
+   "range_80_day_1": 3.4,
    "range_80_day_2": 5.4,
    "bias": 0.7,
    "yesterday_day_1": 4.3,
    "yesterday_day_2": 5.9,
    "last_week_day_1": 7.4,
    "last_week_day_2": 7.7,
-   "operators_day_1": 10.0
+   "operators_day_1": 3.9,
+   "error_day_1_beside_operators": 2.1,
+   "operators_as_listed_day_1": 10.0
   },
   "bpa": {
-   "error_day_1": 2.2,
+   "error_day_1": 2.1,
    "error_day_2": 2.8,
-   "range_80_day_1": 3.6,
+   "range_80_day_1": 3.5,
    "range_80_day_2": 4.5,
    "bias": -0.3,
    "yesterday_day_1": 3.6,
    "yesterday_day_2": 5.8,
    "last_week_day_1": 5.7,
    "last_week_day_2": 5.6,
-   "operators_day_1": 1.7
+   "operators_day_1": 1.7,
+   "error_day_1_beside_operators": 2.1,
+   "operators_as_listed_day_1": 1.7
   },
   "us48": {
    "error_day_1": 1.9,
@@ -109,7 +125,9 @@
    "yesterday_day_2": 5.6,
    "last_week_day_1": 5.6,
    "last_week_day_2": 5.7,
-   "operators_day_1": 2.1
+   "operators_day_1": 0.9,
+   "error_day_1_beside_operators": 2.0,
+   "operators_as_listed_day_1": 1.2
   }
  },
  "operators_apart": {
@@ -131,7 +149,28 @@
   "pace": 5.9,
   "psco": 20.6,
   "nwmt": 2.6,
-  "us48": 2.3
+  "us48": 1.2
+ },
+ "operators_usual_gap": {
+  "caiso": 0.1,
+  "ercot": 0.0,
+  "miso": 2.2,
+  "pjm": -1.6,
+  "nyiso": -2.0,
+  "isone": -1.5,
+  "spp": 10.5,
+  "bpa": 0.1,
+  "soco": -1.0,
+  "tva": 1.0,
+  "duk": 0.7,
+  "fpl": 0.3,
+  "fpc": -23.7,
+  "azps": -6.9,
+  "nevp": -7.0,
+  "pace": 3.1,
+  "psco": -20.6,
+  "nwmt": -0.2,
+  "us48": -0.7
  },
  "special_days": {
   "with": 2.5,

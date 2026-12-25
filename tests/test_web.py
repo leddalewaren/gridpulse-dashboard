@@ -106,7 +106,9 @@ def test_a_region_whose_source_is_silent_is_named(page):
 def test_the_forecast_starts_where_demand_ends_and_misleading_ones_are_left_out(page):
     spp = page().get("/api/demand?iso=spp").json()
     assert spp["operator"] == [] and "10% apart" in spp["operator_note"]
-    assert page().get("/api/demand?iso=ercot").json()["operator"]
+    texas, atlantic = (page().get(f"/api/demand?iso={iso}").json() for iso in ("ercot", "pjm"))
+    assert texas["operator"] and texas["operator_note"] is None
+    assert atlantic["operator"] and "below this demand" in atlantic["operator_note"]  # a steady gap is no miss
 
 
 # ── Trouble ──────────────────────────────────────────────────────────────────

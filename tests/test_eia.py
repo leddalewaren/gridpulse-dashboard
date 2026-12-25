@@ -533,6 +533,18 @@ def test_the_national_forecast_holds_pjms_at_the_right_hour(eia):
     }
 
 
+def test_a_sum_without_one_of_the_forecasts_is_no_national_forecast(eia):
+    """The operators' sum was 6% too low in every fifth hour, and GridPulse seemed to be better than they are."""
+    rows = [row for code in ("US48", "PJM", "SWPP") for row in run(code, range(1, 9), 30000)]
+    for code in ("US48", "PJM", "SWPP"):
+        rows += [demand(code, h, 31000, "DF") for h in range(9) if (code, h) != ("SWPP", 4)]
+    client = eia(rows)
+    client._california = its_own
+    df = client.load("us48", hours=8).query("type != 'Demand'")
+    hours = set(ago(df["datetime"]))
+    assert 4 not in hours and {2, 3, 5, 6} <= hours
+
+
 def test_the_national_forecast_ends_at_midnight_in_the_east(eia):
     # After that only the western utilities are in EIA's sum, and it would look like a collapse
     rows = run("US48", range(1, 9), 500000)

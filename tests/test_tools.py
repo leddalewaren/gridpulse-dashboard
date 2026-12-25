@@ -198,10 +198,20 @@ def test_the_gap_to_the_forecast_is_worked_out(use):
         "hours_compared": 3,
         "average_miss_mw": 1060,
         "average_miss_percent_of_demand": 1.12,
+        "average_miss_percent_without_the_usual_gap": 0.49,  # at EIA, PJM's forecast is always 1.6% below demand
         "demand_was_above_it_by_mw_on_average": 1060,  # 94,660 on average, and 93,600 expected
         "demand_was_above_it_by_percent_on_average": 1.1,  # a small model once divided by the demand instead
         "hours_with_demand_above_it": 3,
     }
+
+
+def test_a_steady_gap_to_the_forecast_is_explained(use):
+    """The Midwest's operator had missed by 0.7%, and the agent said 4%, because EIA counts less demand there."""
+    pjm, texas = (use("get_demand", iso=iso) for iso in ("pjm", "ercot"))
+    assert "1.6% below this demand" in pjm["notes"] and "Only what goes beyond that is a miss" in pjm["notes"]
+    assert pjm["newest"]["above_forecast_percent_beyond_the_usual_gap"] == -0.4
+    assert "usual hour" not in texas["notes"] and "beyond" not in str(texas["newest"])
+    assert "beyond_the_usual_gap" in use("get_demand", iso="all")["notes"]
 
 
 def test_misses_in_both_directions_do_not_cancel_out(use):
@@ -590,6 +600,7 @@ def test_a_forecast_that_is_not_out_yet_is_no_reason_to_give_up(use):
     assert rows["PJM"] == {
         "above_forecast_mw": 860,
         "above_forecast_percent": 0.9,
+        "above_forecast_percent_beyond_the_usual_gap": -0.7,
         "in_the_hour_ending": "5:00 PM EST on Dec 24",
     }
     assert rows["ERCOT"] == "no forecast for the last 24 hours"

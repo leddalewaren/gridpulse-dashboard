@@ -62,7 +62,11 @@ The national total is EIA's sum of all utilities, corrected by the same amounts.
 
 EIA publishes the grid operators' own forecasts, but only until midnight. GridPulse makes its own for the next 48 hours, for the whole country and eight regions. It's a regression on the last 56 days: hour of the day, kind of day, and the temperature and sunlight in 42 cities. It is refitted every time from the newest data. Thanksgiving, Christmas and eight other days follow curves learned from the past eight years.
 
-`scripts/backtest.py` replays the past year with what was known at each moment, weather forecasts included. For the whole country the forecast was off by 1.9% on average for the first 24 hours. The operators' own, added up, were off by 2.1%, and "same as yesterday" by 3.5%. In the Midwest GridPulse did better than the operator (1.9% against 2.6%), in Texas worse (2.4% against 1.8%). The hardest region is New England, with 4.1%.
+`scripts/backtest.py` replays the past year with what was known at each moment, weather forecasts included. For the whole country the forecast was off by 1.9% on average for the first 24 hours, and "same as yesterday" by 3.5%. The hardest region is New England, with 4.1%.
+
+The grid operators' own forecasts are better. Added up, they were off by 0.9%, against 2.0% for GridPulse over the same hours, and they win in all seven regions where the two can be compared. What GridPulse adds is the time after midnight, where theirs end.
+
+That comparison has a trap. EIA doesn't count an operator's demand and its forecast in quite the same way. The Midwest's forecast is about 2% above EIA's demand in a usual hour, though by the operator's own count it is right on average. The script takes such a steady gap out, and the page and the agent mention it.
 
 `scripts/holidays.py` learns the special days and tests them on years it hasn't seen. On those days, the error for the whole country fell from 3.6% to 2.5%, with the weather as it turned out.
 

@@ -73,15 +73,18 @@ def from_demand(load: pd.DataFrame) -> list[dict]:
             )
         forecast = expected.get((row.iso, row.datetime))
         usable = demand_model.operator_gap(row.iso) is None
-        if forecast and usable and abs(gap := (row.mw / forecast - 1) * 100) >= MISSED_FORECAST:
+        usual = 1 + demand_model.usual_gap(row.iso) / 100
+        if forecast and usable and abs(gap := (row.mw * usual / forecast - 1) * 100) >= MISSED_FORECAST:
             word = "higher" if gap > 0 else "lower"
+            usually = f", which is usually {abs(usual - 1):.1%} {'above' if usual > 1 else 'below'} demand"
             out.append(
                 _signal(
                     "warning" if gap > 0 else "info",
                     "demand",
                     row.iso,
                     f"Demand in {_where(row.iso)} is {abs(gap):.0f}% {word} than its operator expected",
-                    f"{row.mw / 1000:.1f} GW at {when}, against a day-ahead forecast of {forecast / 1000:.1f} GW.",
+                    f"{row.mw / 1000:.1f} GW at {when}, against a day-ahead forecast of {forecast / 1000:.1f} GW"
+                    f"{usually if usual != 1 else ''}.",
                 )
             )
     return out

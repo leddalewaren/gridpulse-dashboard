@@ -92,7 +92,7 @@ def demand(gp: GridPulse, iso="all", hours=None, day=None, by_year=False) -> dic
         return _demand_by_year(gp, key)
     if key == "all":
         return _demand_everywhere(gp)
-    region, hours = EVERYWHERE[key], hours_asked(hours, 12, 240) or 12
+    region, hours, usual = EVERYWHERE[key], hours_asked(hours, 12, 240) or 12, demand_model.usual_gap(key)
     df = gp.load(iso=key, hours=max(hours, 72))  # enough for the two whole days before today
     gap = demand_model.operator_gap(key)
     expected = {} if gap else df[df["type"] != "Demand"].set_index("datetime")["mw"].to_dict()
@@ -115,6 +115,7 @@ def demand(gp: GridPulse, iso="all", hours=None, day=None, by_year=False) -> dic
             "operator_forecast_mw": rounded(expected[when]),
             "above_forecast_mw": rounded(gap),
             "above_forecast_percent": rounded(gap / expected[when] * 100, 1),
+            **_beyond(usual, mw, expected[when]),
         }
 
     result = {
@@ -133,9 +134,9 @@ def demand(gp: GridPulse, iso="all", hours=None, day=None, by_year=False) -> dic
             "average_mw": rounded(demand["mw"].mean()),
             "highest": point(demand.loc[demand["mw"].idxmax()]),
             "lowest": point(demand.loc[demand["mw"].idxmin()]),
-            "operator_forecast_was_off": _forecast_error(demand, expected),
+            "operator_forecast_was_off": _forecast_error(demand, expected, usual),
         },
-        "days": _whole_days(history, region.tz, expected),
+        "days": _whole_days(history, region.tz, expected, usual),
     }
     if not result["covers"]:
         del result["covers"]
@@ -165,13 +166,28 @@ def demand(gp: GridPulse, iso="all", hours=None, day=None, by_year=False) -> dic
             result["notes"] += " For the coming hours use get_ai_forecast."
     elif newest["datetime"] not in expected:
         result["notes"] += " EIA doesn't have the operator's forecast for the newest hour yet."
+    if key == "us48":
+        result["notes"] += " The forecast is the sum of all operators', and hours without one of them are left out."
+    if usual:
+        result["notes"] += f" {demand_model.gap_in_words(key)}"
     return result
 
 
-_MISSES = ("average_miss_mw", "average_miss_percent_of_demand", "demand_was_above_it_by_mw_on_average")
+_BEYOND = "above_forecast_percent_beyond_the_usual_gap"
+_MISSES = (
+    "average_miss_mw",
+    "average_miss_percent_of_demand",
+    "average_miss_percent_without_the_usual_gap",
+    "demand_was_above_it_by_mw_on_average",
+)
 
 
-def _forecast_error(demand: pd.DataFrame, expected: dict) -> dict | None:
+def _beyond(usual: float, mw: float, forecast: float) -> dict:
+    """The part of a gap that isn't there in every hour. See `demand_model.usual_gap`."""
+    return {_BEYOND: rounded((mw * (1 + usual / 100) / forecast - 1) * 100, 1)} if usual else {}
+
+
+def _forecast_error(demand: pd.DataFrame, expected: dict, usual: float = 0) -> dict | None:
     """How far the operator's forecast was from demand, over the hours that have both."""
     both = demand[demand["datetime"].isin(list(expected))]
     if both.empty:
@@ -182,13 +198,18 @@ def _forecast_error(demand: pd.DataFrame, expected: dict) -> dict | None:
         "hours_compared": len(both),
         "average_miss_mw": rounded(above.abs().mean()),
         "average_miss_percent_of_demand": rounded((above.abs() / both["mw"]).mean() * 100, 2),
+        **(
+            {_MISSES[2]: rounded(((forecast / (1 + usual / 100) / both["mw"]) - 1).abs().mean() * 100, 2)}
+            if usual
+            else {}
+        ),
         "demand_was_above_it_by_mw_on_average": rounded(above.mean()),
         "demand_was_above_it_by_percent_on_average": rounded(above.sum() / forecast.sum() * 100, 1),
         "hours_with_demand_above_it": int((above > 0).sum()),
     }
 
 
-def _whole_days(history: pd.DataFrame, tz: str, expected: dict | None = None) -> list[dict]:
+def _whole_days(history: pd.DataFrame, tz: str, expected: dict | None = None, usual: float = 0) -> list[dict]:
     """
     Demand by local day, newest first, and how far off the operator's forecast was. The oldest day is left out if the
     hours asked for only have its end.
@@ -202,7 +223,7 @@ def _whole_days(history: pd.DataFrame, tz: str, expected: dict | None = None) ->
     for _, hours in history.groupby(local.dt.date):
         top = hours.loc[hours["mw"].idxmax()]
         same = hours[at_this_hour[hours.index]]["mw"]
-        off = _forecast_error(hours, expected or {})
+        off = _forecast_error(hours, expected or {}, usual)
         days.append(
             {
                 "day": f"{local[hours.index[0]]:%a %b} {local[hours.index[0]].day}",
@@ -214,7 +235,7 @@ def _whole_days(history: pd.DataFrame, tz: str, expected: dict | None = None) ->
                 "lowest_mw": rounded(hours["mw"].min()),
                 "at_the_newest_readings_hour_mw": rounded(same.iloc[0]) if len(same) else None,
                 # The agent once added up the 24 misses of a day by itself, and made a mistake
-                **({f"operator_forecast_{name}": off[name] for name in _MISSES} if off else {}),
+                **({f"operator_forecast_{name}": off[name] for name in _MISSES if name in off} if off else {}),
             }
         )
     if len(days) > 1 and days[0]["hours"] < 23:
@@ -251,7 +272,7 @@ def _past_day(gp: GridPulse, key: str, day) -> dict:
         "region": region.name,
         **({"covers": COVERS[key]} if key in COVERS else {}),
         "past_day": {"date": date_text, **({"holiday": special} if special else {}), **whole},
-        "operator_forecast_was_off": _forecast_error(demand, planned),
+        "operator_forecast_was_off": _forecast_error(demand, planned, demand_model.usual_gap(key)),
         "hourly_mw": as_table(
             [
                 {
@@ -284,6 +305,8 @@ def _past_day(gp: GridPulse, key: str, day) -> dict:
         "One day against another also shows the weather, the weekday and holidays, and not only growth. GridPulse has "
         "no weather of past days."
     )
+    if planned and demand_model.usual_gap(key):
+        result["notes"] += f" {demand_model.gap_in_words(key)}"
     return result
 
 
@@ -370,6 +393,7 @@ def _demand_everywhere(gp: GridPulse) -> dict:
         return {
             "above_forecast_mw": rounded(row["mw"] - row["mw_expected"]),
             "above_forecast_percent": rounded((row["mw"] / row["mw_expected"] - 1) * 100, 1),
+            **_beyond(demand_model.usual_gap(key), row["mw"], row["mw_expected"]),
             "in_the_hour_ending": clock(row["datetime"], REGIONS[key].tz),
         }
 
@@ -386,7 +410,8 @@ def _demand_everywhere(gp: GridPulse) -> dict:
         for row in now.itertuples()
     ]
     compared = [row for row in regions if isinstance(row["against_operator_forecast"], dict)]
-    compared.sort(key=lambda row: row["against_operator_forecast"]["above_forecast_percent"])
+    miss = lambda row: row["against_operator_forecast"]
+    compared.sort(key=lambda row: miss(row).get(_BEYOND, miss(row)["above_forecast_percent"]))
     return {
         "closest_to_its_record": {
             "of_the_eight_main_regions": closest(now[now["iso"].isin(MAIN)]) if now["iso"].isin(MAIN).any() else None,
@@ -427,7 +452,8 @@ def _demand_everywhere(gp: GridPulse) -> dict:
         "to only about 88% of it. For the whole country over hours or days ask for 'us48'. The record is "
         f"{_RECORD}. BPA is not the whole Northwest: Seattle, Tacoma, Portland and Spokane are not in it. This is "
         "demand now, with no average for the season to "
-        f"compare it with. {_SOURCE['all']}",
+        "compare it with. Where a region has a value beyond_the_usual_gap, EIA doesn't count its demand and its "
+        f"operator's forecast in quite the same way, and only that value shows a miss. {_SOURCE['all']}",
     }
 
 

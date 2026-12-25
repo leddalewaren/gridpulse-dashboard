@@ -7,7 +7,7 @@ It is a regression, refitted every time from the newest data:
 2. Explain demand by three things: the hour of the day, the kind of day (workday, Saturday, or Sunday and
    holiday), and the weather. Weather means how cold or hot it is now, was in the last 12 hours and in the
    last two days, because buildings cool down and heat up slowly. It also means sunlight, because solar
-   panels on roofs lower what the grid has to deliver. Recent days count more than old ones. Nine days a
+   panels on roofs lower what the grid has to deliver. Recent days count more than old ones. Ten days a
    year, such as Thanksgiving, also follow a curve learned from past years (see holidays.py).
 3. Put the weather forecast into that formula to get the coming hours.
 4. Correct it by how far the formula has just been off. The miss of the last hour counts fully at first and
@@ -160,6 +160,30 @@ def operator_gap(region: str) -> float | None:
     return apart if apart is not None and apart > 5 else None
 
 
+def usual_gap(region: str) -> float:
+    """
+    By how many percent the operator's forecast lies above EIA's demand in a usual hour. Below zero, it lies under it.
+    0 means less than 1%, which says nothing.
+
+    Such a steady gap is no bad forecast. The Midwest's is about 2%, because its operator counts 2% more demand than
+    EIA does. By that count its forecast is right on average, and off by 1.4% (eleven days between January and
+    December 2026, from the operator's own reports).
+    """
+    gap = backtest().get("operators_usual_gap", {}).get(region, 0.0)
+    return gap if abs(gap) >= 1 else 0.0
+
+
+def gap_in_words(region: str) -> str:
+    """For the page and the agent, or nothing if there is no such gap."""
+    gap = usual_gap(region)
+    if not gap or operator_gap(region):
+        return ""
+    return (
+        f"In a usual hour the operator's forecast is {abs(gap)}% {'above' if gap > 0 else 'below'} this demand, "
+        "because EIA doesn't count the two in quite the same way. Only what goes beyond that is a miss."
+    )
+
+
 def usual_error(region: str) -> float | None:
     """How far off the forecast was on average over the first 24 hours, in percent."""
     return backtest().get("regions", {}).get(region, {}).get("error_day_1")
@@ -179,7 +203,9 @@ def typical_error(region: str = "us48") -> str:
     )
     if operator_gap(region) is None:
         whose = "The operators' own forecasts were" if region == "us48" else "The operator's own forecast was"
-        text += f" {whose} off by {row['operators_day_1']}% on the first day."
+        theirs, ours = row["operators_day_1"], row["error_day_1_beside_operators"]
+        better = "better" if theirs < ours else "worse" if theirs > ours else "just as good"
+        text += f" {whose} {better} on the first day, off by {theirs}% against {ours}% over the same hours."
     if region == "us48" and (special := result.get("special_days")):
         text += (
             f" On ten special days a year, such as Thanksgiving and Christmas, this forecast was off by "

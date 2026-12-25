@@ -266,7 +266,7 @@ def create_app(
                 "operator_note": f"The operator's own forecast is left out. At EIA it doesn't measure the same thing "
                 f"as the demand here, and the two are {gap:.0f}% apart on average."
                 if gap
-                else None,
+                else demand_model.gap_in_words(key) or None,
                 "forecast": found.get("forecast") if found.get("forecast") is not None else [],
                 "forecast_problem": problems.get("forecast"),
                 "usual_error": demand_model.typical_error(key) if key in (*MAIN, "us48") else None,

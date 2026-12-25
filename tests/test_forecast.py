@@ -138,6 +138,23 @@ def test_operators_forecasts_that_measure_something_else_are_known():
     assert demand_model.operator_gap("nowhere") is None
 
 
+def test_a_steady_gap_is_not_a_bad_forecast():
+    """
+    GridPulse said that it beats the operators in the Midwest and in the whole country. The Midwest's operator counts 2%
+    more demand than EIA does, and the national sum of forecasts often lacked one of them.
+    """
+    assert demand_model.usual_gap("miso") > 1.5 and demand_model.usual_gap("nyiso") < -1.5
+    assert demand_model.usual_gap("ercot") == demand_model.usual_gap("nowhere") == 0
+    assert "2.2% above this demand" in demand_model.gap_in_words("miso")
+    assert demand_model.gap_in_words("ercot") == demand_model.gap_in_words("spp") == ""  # Texas has none, SPP 10%
+    for key in ("miso", "us48"):
+        row = demand_model.backtest()["regions"][key]
+        assert row["operators_day_1"] < row["operators_as_listed_day_1"] and "better on the first day" in (
+            demand_model.typical_error(key)
+        )
+    assert "operator" not in demand_model.typical_error("spp")
+
+
 def test_the_range_is_wider_on_the_second_day_and_careful_where_nothing_was_measured():
     assert demand_model.likely_range("us48", 20) < demand_model.likely_range("us48", 30)
     assert demand_model.likely_range("tva", 20) == 0.1
