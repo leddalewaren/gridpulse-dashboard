@@ -9,7 +9,7 @@ from __future__ import annotations
 import pandas as pd
 
 from . import demand_model, fuels
-from ._time import age_hours, clock
+from ._time import age_hours, clock, utc_now
 from .nws import OFF_THE_MAINLAND
 from .prices import comparable
 from .regions import MAIN, REGIONS
@@ -21,8 +21,11 @@ MISSED_FORECAST = 4  # percent between demand and the operator's own forecast
 HIGH_PRICE, VERY_HIGH_PRICE = 75, 200  # $/MWh, average of a market
 WIDE_SPREAD = 25  # $/MWh between the dearest and the cheapest zone of one market
 RENEWABLE_HEAVY = 50  # percent of generation, hydro-heavy Bonneville excepted
+LOWEST_WORTH_SAYING = -1  # $/MWh. A cent below zero is no news
 GAS_MOVE = 10  # percent in a week
 STORAGE_GAP = 5  # percent from the five-year average
+# Hours after which a reading isn't "now" any more, as on the page
+OLD_DEMAND, OLD_PRICE, OLD_MIX = 4, 1.5, 3
 
 _ORDER = {"alert": 0, "warning": 1, "info": 2}
 
@@ -34,6 +37,10 @@ def _signal(level: str, kind: str, iso: str | None, headline: str, detail: str) 
 def _where(iso: str) -> str:
     """A region in words anyone understands, with the abbreviation the page uses: "the Midwest (MISO)"."""
     return f"{REGIONS[iso].place} ({REGIONS[iso].label})"
+
+
+def _recent(df: pd.DataFrame, hours: float) -> pd.DataFrame:
+    return df[df["datetime"] > pd.Timestamp(utc_now()) - pd.Timedelta(hours=hours)]
 
 
 def _dollars(price: float) -> str:
@@ -48,6 +55,7 @@ def from_demand(load: pd.DataFrame) -> list[dict]:
     """Demand close to its record, and demand that the grid operator didn't expect."""
     out = []
     demand = load[(load["type"] == "Demand") & load["iso"].isin(MAIN)].sort_values("datetime").groupby("iso").tail(1)
+    demand = _recent(demand, OLD_DEMAND)
     expected = load[load["type"] != "Demand"].set_index(["iso", "datetime"])["mw"].to_dict()
     for row in demand.itertuples():
         region = REGIONS[row.iso]
@@ -80,23 +88,26 @@ def from_demand(load: pd.DataFrame) -> list[dict]:
 
 
 def from_outlook(outlook: pd.DataFrame, load: pd.DataFrame) -> list[dict]:
-    """The busiest hour ahead, if it comes close to a record and is clearly busier than that region is now."""
+    """The busiest hour ahead that comes close to a region's record and is clearly busier than that region is now."""
     if outlook.empty:
         return []
-    top = outlook.loc[outlook["percent_of_record"].idxmax()]
-    region = REGIONS[top["iso"]]
-    now = load[(load["type"] == "Demand") & (load["iso"] == top["iso"])].sort_values("datetime")["mw"].tail(1)
-    share_now = float(now.iloc[0]) / region.record_mw * 100 if len(now) else 0
-    if top["percent_of_record"] < max(HIGH_DEMAND, share_now + 5):
+    now = load[load["type"] == "Demand"].sort_values("datetime").groupby("iso")["mw"].last()
+    tops = outlook.loc[outlook.groupby("iso")["percent_of_record"].idxmax()]
+    share_now = tops["iso"].map(lambda iso: now.get(iso, 0) / REGIONS[iso].record_mw * 100)
+    # Bonneville is close to its record for weeks in winter, and that must not hide a cold day in the Mid-Atlantic
+    tops = tops[(tops["percent_of_record"] >= HIGH_DEMAND) & (tops["percent_of_record"] >= share_now + 5)]
+    if tops.empty:
         return []
+    top = tops.loc[tops["percent_of_record"].idxmax()]
+    region = REGIONS[top["iso"]]
     return [
         _signal(
             "alert" if top["percent_of_record"] >= VERY_HIGH_DEMAND else "warning",
             "outlook",
             top["iso"],
             f"Demand in {_where(top['iso'])} is likely to reach {top['percent_of_record']:.0f}% of its record",
-            f"About {top['mw'] / 1000:.0f} GW in the hour to {clock(top['datetime'], region.tz)}, the highest share of "
-            "the eight main regions in the next two days.",
+            f"About {top['mw'] / 1000:.0f} GW in the hour to {clock(top['datetime'], region.tz)}, says GridPulse's own "
+            "forecast.",
         )
     ]
 
@@ -104,9 +115,9 @@ def from_outlook(outlook: pd.DataFrame, load: pd.DataFrame) -> list[dict]:
 def from_prices(prices: pd.DataFrame) -> list[dict]:
     out = []
     for iso, zones in comparable(prices).groupby("iso"):
-        if age_hours(zones["datetime"].max()) > 3:  # PJM's prices are a day old and more
+        if age_hours(zones["datetime"].max()) > OLD_PRICE:  # PJM's prices are a day old and more
             continue
-        average = zones["lmp"].mean()
+        average, when = zones["lmp"].mean(), clock(zones["datetime"].max(), REGIONS[iso].tz)
         top, bottom = zones.loc[zones["lmp"].idxmax()], zones.loc[zones["lmp"].idxmin()]
         if average >= HIGH_PRICE:
             out.append(
@@ -115,20 +126,37 @@ def from_prices(prices: pd.DataFrame) -> list[dict]:
                     "price",
                     iso,
                     f"Power costs ${average:,.0f}/MWh in {_where(iso)}",
-                    f"Average of {len(zones)} zones or hubs. The highest is {top['zone']} at {_dollars(top['lmp'])}.",
+                    f"Average of {len(zones)} zones or hubs at {when}. The highest is {top['zone']} at "
+                    f"{_dollars(top['lmp'])}.",
                 )
             )
-        if bottom["lmp"] < 0:
+        # A price also differs from place to place because power gets lost on the way. Full lines are the part that a
+        # market calls congestion. Texas doesn't publish the parts
+        parts = zones["congestion"]
+        by_full_lines = parts.max() - parts.min() if parts.notna().all() else top["lmp"] - bottom["lmp"]
+        if top["lmp"] <= 0 and bottom["lmp"] <= LOWEST_WORTH_SAYING:
+            out.append(
+                _signal(
+                    "info",
+                    "price",
+                    iso,
+                    f"Prices below zero in all of {_where(iso)}",
+                    f"From {_dollars(bottom['lmp'])}/MWh in {bottom['zone']} to {_dollars(top['lmp'])} in "
+                    f"{top['zone']}, at {when}. There is more power than the whole market needs.",
+                )
+            )
+        elif bottom["lmp"] <= LOWEST_WORTH_SAYING:
             out.append(
                 _signal(
                     "info",
                     "price",
                     iso,
                     f"Negative price in {_where(iso)}: {bottom['zone']}",
-                    f"{_dollars(bottom['lmp'])}/MWh. Plants there make more than the power lines can take away.",
+                    f"{_dollars(bottom['lmp'])}/MWh at {when}. Plants there make more than the power lines can take "
+                    "away.",
                 )
             )
-        elif top["lmp"] - bottom["lmp"] >= WIDE_SPREAD:
+        elif by_full_lines >= WIDE_SPREAD:
             out.append(
                 _signal(
                     "warning",
@@ -136,29 +164,30 @@ def from_prices(prices: pd.DataFrame) -> list[dict]:
                     iso,
                     f"Full power lines split {_where(iso)}",
                     f"{top['zone']} pays {_dollars(top['lmp'])}/MWh, "
-                    f"and {bottom['zone']} only {_dollars(bottom['lmp'])}.",
+                    f"and {bottom['zone']} only {_dollars(bottom['lmp'])}, at {when}.",
                 )
             )
     return out
 
 
 def from_generation(generation: pd.DataFrame) -> list[dict]:
-    """Regions that run mostly on renewables. Only readings of the last three hours count as "now"."""
+    """Regions that run mostly on renewables."""
     now = generation[generation["iso"].isin(MAIN)]
-    now = now[now["datetime"].map(age_hours) < 3]
+    now = _recent(now, OLD_MIX)
     out = []
     for row in fuels.shares(now).itertuples() if len(now) else ():
         if row.iso == "bpa" or row.renewable_pct < RENEWABLE_HEAVY:
             continue
         mix = now[(now["iso"] == row.iso) & now["is_renewable"]].groupby("fuel")["mwh"].sum()
-        largest = mix.idxmax()
+        largest, most = mix.idxmax(), mix.max() > mix.sum() / 2
         out.append(
             _signal(
                 "info",
                 "generation",
                 row.iso,
                 f"{row.renewable_pct:.0f}% renewable power in {_where(row.iso)}",
-                f"Mostly {largest.lower()}, {mix.max() / 1000:.1f} of {row.total_mwh / 1000:.1f} GW, "
+                f"{'Mostly' if most else 'Led by'} {largest.lower()}, {mix.max() / 1000:.1f} of "
+                f"{row.total_mwh / 1000:.1f} GW, "
                 f"at {clock(row.datetime, REGIONS[row.iso].tz)}.",
             )
         )
@@ -167,8 +196,10 @@ def from_generation(generation: pd.DataFrame) -> list[dict]:
 
 def from_gas(gas: pd.DataFrame, storage: dict) -> list[dict]:
     out = []
-    if len(gas) > 5:
-        last, before = gas.iloc[-1], gas.iloc[-6]  # five trading days are one week
+    # Around holidays five trading days take up to two weeks, so the calendar counts
+    earlier = gas[gas["date"] <= gas["date"].max() - pd.Timedelta(days=7)]
+    if len(earlier):
+        last, before = gas.iloc[-1], earlier.iloc[-1]
         move = (last["price_mmbtu"] / before["price_mmbtu"] - 1) * 100
         if abs(move) >= GAS_MOVE:
             out.append(
@@ -178,7 +209,8 @@ def from_gas(gas: pd.DataFrame, storage: dict) -> list[dict]:
                     None,
                     f"Natural gas is {abs(move):.0f}% {'dearer' if move > 0 else 'cheaper'} than a week before",
                     f"${last['price_mmbtu']:.2f} per million Btu at Henry Hub on {last['date']:%B} {last['date'].day}, "
-                    f"from ${before['price_mmbtu']:.2f}. Gas plants often set the price of power.",
+                    f"from ${before['price_mmbtu']:.2f} on {before['date']:%B} {before['date'].day}. Gas plants often "
+                    "set the price of power.",
                 )
             )
     gap = storage.get("difference_percent")

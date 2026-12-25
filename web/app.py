@@ -336,7 +336,7 @@ def create_app(
             states = {s: {"region": key, **rows[key]} for s, key in STATE_REGION.items() if key in rows}
         elif layer == "prices":
             df = in_time(lambda: gp.lmp("all"))
-            states = {}
+            states, silent = {}, gp.silent_markets(df)
             for state, (market, zones) in STATE_PRICES.items():
                 here = df[(df["iso"] == market) & (df["zone"].isin(zones) if zones else True)]
                 if len(here):
@@ -350,6 +350,8 @@ def create_app(
                     }
                 elif gp.missing_key(market):
                     states[state] = {"region": market, "price": None, "note": "Needs a free key"}
+                elif market in silent:
+                    states[state] = {"region": market, "price": None, "note": "No answer right now"}
         elif layer == "warnings":
             states = {
                 state: group.drop(columns="state") for state, group in in_time(gp.alerts_by_state).groupby("state")
@@ -453,12 +455,16 @@ def create_app(
     seats = threading.BoundedSemaphore(MOST_QUESTIONS)
 
     @app.post("/api/query")
-    def ask(body: dict):
+    def ask(request: Request, body: dict):
         """
         {"question": "...", "history": [{"role": "user" or "assistant", "content": "..."}]}
 
         Returns what `query_engine.answer` returns: answer, tool_calls, check, error.
         """
+        # Another website that is open in the same browser can only send plain text without asking first, and some
+        # versions of FastAPI read that as JSON, too. A question costs money
+        if request.headers.get("content-type", "").split(";")[0].strip().lower() != "application/json":
+            raise BadQuestion("Send the question as application/json")
         if not agent:
             return send({"answer": "", "tool_calls": [], "check": None, "error": AGENT_OFF})
         question = str(body.get("question") or "").strip()

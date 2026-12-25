@@ -76,7 +76,9 @@ def test_what_past_years_taught_about_christmas_is_used():
     plain = demand_model.forecast(demand[:now], temps, sun, ZONE, now + 2 * DAY, curves={})
     difference = predict(demand, temps, sun, now) / plain - 1
     evening = difference["2026-12-26 02:00"]  # 6 PM on Christmas Day in Los Angeles
-    assert -0.10 < evening < -0.04 and abs(difference["2026-12-26 16:00"]) < 0.03
+    assert -0.10 < evening < -0.04
+    # Many people are still off the next morning. Without a curve of its own, December 26 came out 3% too high
+    assert -0.07 < difference["2026-12-26 16:00"] < -0.03
 
 
 def test_a_heat_wave_in_the_weather_forecast_raises_demand():
@@ -201,6 +203,16 @@ def test_the_outlook_has_only_hours_to_come_and_leaves_out_what_it_cannot_know(e
     row = outlook[outlook["iso"] == "caiso"].iloc[0]
     assert row["percent_of_record"] == round(row["mw"] / REGIONS["caiso"].record_mw * 100, 1)
     assert outlook["temp_f"].notna().all()
+
+
+def test_an_hour_that_has_passed_since_the_forecast_was_made_is_over(engine, clock_at):
+    """After three hours of sleep, the stored forecast began with three hours that were over."""
+    forecast, sources = engine()
+    forecast.outlook()
+    clock_at(f"{NOW + pd.Timedelta(hours=3, minutes=20)}")
+    assert forecast.outlook()["datetime"].min() == NOW + 4 * HOUR and sources.asked == 1
+    ahead = forecast.demand_forecast(iso="caiso").set_index("datetime")["hours_ahead"]
+    assert ahead[NOW + 4 * HOUR] == pytest.approx(2 / 3)
 
 
 def test_the_work_is_done_once(engine):

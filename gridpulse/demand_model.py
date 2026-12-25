@@ -182,7 +182,7 @@ def typical_error(region: str = "us48") -> str:
         text += f" {whose} off by {row['operators_day_1']}% on the first day."
     if region == "us48" and (special := result.get("special_days")):
         text += (
-            f" On nine special days a year, such as Thanksgiving and Christmas, this forecast was off by "
+            f" On ten special days a year, such as Thanksgiving and Christmas, this forecast was off by "
             f"{special['with']}% in years it hadn't seen, and would have been off by {special['without']}% without "
             "what it has learned about them."
         )

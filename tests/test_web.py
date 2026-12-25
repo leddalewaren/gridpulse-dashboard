@@ -130,6 +130,12 @@ def test_trouble_has_the_right_status_and_safe_words(page, trouble, status, word
     assert answer.status_code == status and words in answer.json()["error"] and "secret" not in answer.text
 
 
+def test_a_market_that_does_not_answer_says_so_on_the_map(page):
+    """Texas was grey, as if it had no market."""
+    states = page().get("/api/map/prices").json()["states"]
+    assert states["TX"]["note"] == "No answer right now" and states["PA"]["note"] == "Needs a free key"
+
+
 def test_an_unknown_region_or_layer_is_explained(page):
     assert "Choose one region" in page().get("/api/generation?iso=all").json()["error"]
     assert "Unknown map layer" in page().get("/api/map/unicorns").json()["error"]
@@ -227,6 +233,13 @@ def test_only_a_few_questions_are_answered_at_the_same_time(page, monkeypatch):
     release.set()
     [thread.join() for thread in threads]
     assert answers == [200] * MOST_QUESTIONS
+
+
+def test_another_website_cannot_ask_at_the_owners_cost(page, monkeypatch):
+    """A page in the same browser may send text without asking first. Some versions of FastAPI read it as JSON."""
+    monkeypatch.setattr(query_engine, "answer", lambda *given: pytest.fail("the agent was asked"))
+    for headers in ({}, {"content-type": "text/plain"}, {"content-type": "application/x-www-form-urlencoded"}):
+        assert page().post("/api/query", content=b'{"question": "Hi?"}', headers=headers).status_code in (400, 422)
 
 
 def test_questions_that_are_empty_or_too_long_are_refused(page):

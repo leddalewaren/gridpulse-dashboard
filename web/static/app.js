@@ -336,7 +336,7 @@ const LAYERS = {
                 ],
             at[c].datetime ? `${clock(at[c].datetime, regions[at[c].region].tz)}, ${at[c].market}` : "",
           ],
-        note: "Grey states have no wholesale market with public prices, or need a free key.",
+        note: "Grey states have no wholesale market with public prices, need a free key, or gave no answer.",
       };
     },
   },

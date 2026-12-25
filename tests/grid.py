@@ -3,6 +3,7 @@
 import pandas as pd
 
 from gridpulse import day_ahead, fuels, prices
+from gridpulse.client import GridPulse
 from gridpulse.queue import QueueClient, _fits
 from gridpulse.regions import MAIN, REGIONS, demand_level
 
@@ -126,6 +127,8 @@ class Grid:
                 rows[market].append({"datetime": end, "zone": zone, "lmp": price + number})
         tables = [prices.table(rows[key], key, "day-ahead, hourly") for key in rows if iso in ("all", key)]
         return pd.concat(tables) if tables else pd.DataFrame(columns=prices.COLUMNS)
+
+    silent_markets = GridPulse.silent_markets
 
     def missing_key(self, market):
         return ["Make a free account."] if market in ("pjm", "isone") else None
