@@ -827,7 +827,8 @@ def _retail(gp: GridPulse, state=None, sector="residential") -> dict:
         return {"error": "EIA has no retail prices right now"}
     df = df.sort_values("price_cents_kwh", ascending=False).reset_index(drop=True)
     cents = lambda rows: {row.state_name: _round(row.price_cents_kwh, 2) for row in rows.itertuples()}
-    result = {"sector": sector or "residential", "month": df["period"].max()}
+    month = df["period"].max()
+    result = {"sector": sector or "residential", "month": month, "age": f"from {pd.Period(month):%B %Y}"}
     if state:
         word = state.strip().lower()  # Hawaii and Alaska have prices too, and `state_code` doesn't know them
         found = df[(df["state"].str.lower() == word) | (df["state_name"].str.lower() == word)]
