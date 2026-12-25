@@ -205,9 +205,10 @@ def test_what_homes_pay_is_the_newest_month_and_its_place_among_the_states(use):
     """Why is power so cheap in Portland? It isn't, but the agent only knew wholesale prices."""
     for name in ("OR", "oregon"):
         state = use("get_retail_prices", state=name)["state"]
-        assert (state["price"], state["states_that_pay_more"], state["states_that_pay_less"]) == (16.4, 2, 1)
+        assert (state["cents_per_kwh"], state["states_that_pay_more"], state["states_that_pay_less"]) == (16.4, 2, 1)
     result = use("get_retail_prices")
-    assert list(result["most_expensive"])[0] == "Hawaii" and list(result["cheapest"])[0] == "Utah"
+    assert list(result["most_expensive_cents_per_kwh"])[0] == "Hawaii"
+    assert result["cheapest_cents_per_kwh"]["Utah"] == 12.8
     assert "Unknown state 'Toronto'" in use("get_retail_prices", state="Toronto")["error"]
 
 

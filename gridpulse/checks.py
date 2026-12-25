@@ -75,7 +75,7 @@ _NOT_A_FIGURE = re.compile(
     r"|\b\d{1,2}\s?[ap]\.?m\b\.?"
     r"|\b\d+(?:\.\d+)?[\s-](?:seconds?|minutes?|mins?|hours?|hrs?|h|days?|weeks?|months?|years?)\b"
     r"|\b1\s[A-Za-z]+\s?(?:=|≈|is|equals)\s?[\d.,]*\d\s?[A-Za-z]+"  # 1 lb = 0.4536 kg
-    r"|\b(?:Claude|Fable|Opus|Sonnet|Haiku)\s\d+(?:\.\d+)*"
+    r"|\b(?:Claude|Fable|Opus|Sonnet|Haiku|version)\s\d+(?:\.\d+)*"
     r"|^\s*\d{1,2}[.)]\s"
     r"|\bLower 48\b"
     r"|https?://\S+",
@@ -239,6 +239,7 @@ def find_figures(answer: str) -> list[Figure]:
 _FIELD_KINDS = [  # the first match on the field name wins
     (re.compile(r"percent|pct|share"), "percent", 1),
     (re.compile(r"co2|carbon"), "carbon", 1),
+    (re.compile(r"cents_per_kwh"), "price", 10),
     (re.compile(r"mph"), "speed", 1),
     (re.compile(r"w_m2|wm2|sunlight"), "sunlight", 1),
     (re.compile(r"_f$|temp"), "temperature", 1),

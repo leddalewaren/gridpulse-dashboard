@@ -712,7 +712,7 @@ def _retail(gp: GridPulse, state=None, sector="residential") -> dict:
         return {"error": "EIA has no retail prices right now"}
     df = df.sort_values("price_cents_kwh", ascending=False).reset_index(drop=True)
     cents = lambda rows: {row.state_name: _round(row.price_cents_kwh, 2) for row in rows.itertuples()}
-    result = {"sector": sector or "residential", "units": "cents per kWh", "month": df["period"].max()}
+    result = {"sector": sector or "residential", "month": df["period"].max()}
     if state:
         word = state.strip().lower()
         found = df[(df["state"].str.lower() == word) | (df["state_name"].str.lower() == word)]
@@ -721,14 +721,15 @@ def _retail(gp: GridPulse, state=None, sector="residential") -> dict:
         row = found.iloc[0]
         result["state"] = {
             "state": row["state_name"],
-            "price": _round(row["price_cents_kwh"], 2),
+            "cents_per_kwh": _round(row["price_cents_kwh"], 2),
             "month": row["period"],
-            "average_of_the_12_months_before": _round(row["avg_12m_cents_kwh"], 2),
+            "average_of_the_12_months_before_cents_per_kwh": _round(row["avg_12m_cents_kwh"], 2),
             "states_that_pay_more": int(found.index[0]),
             "states_that_pay_less": len(df) - 1 - int(found.index[0]),
         }
-    result["most_expensive"], result["cheapest"] = cents(df.head(5)), cents(df.tail(5)[::-1])
-    result["state_in_the_middle"] = cents(df.iloc[[len(df) // 2]])
+    result["most_expensive_cents_per_kwh"] = cents(df.head(5))
+    result["cheapest_cents_per_kwh"] = cents(df.tail(5)[::-1])
+    result["state_in_the_middle_cents_per_kwh"] = cents(df.iloc[[len(df) // 2]])
     result["notes"] = (
         "Source: EIA, monthly, with Washington DC as a state. It is the average that utilities took in per kWh sold, "
         "with everything on the bill. It moves slowly and doesn't follow the wholesale price of the day. GridPulse "

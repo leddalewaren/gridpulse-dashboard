@@ -241,6 +241,8 @@ GRID = json.dumps(
             {"coal_mw": 7506, "total_mw": 36222, "co2_lbs_per_mwh": 669},
         ],
         "by_fuel": [{"percent": 37.7}, {"percent": 33.9}, {"percent": 12.0}, {"percent": 11.6}],
+        "state": {"state": "Oregon", "cents_per_kwh": 16.37},
+        "most_expensive_cents_per_kwh": {"Hawaii": 49.68},
         "last_hours": [{"demand_mw": 92539}, {"demand_mw": 90893}, {"demand_mw": 89910}, {"demand_mw": 93435}],
     }
 )
@@ -268,7 +270,9 @@ COAL = """Coal makes {} of the three regions' power, {}.
         # other units, and what only looks like a figure
         ("CO2 is 411 kg/MWh, at 1 lb = 0.4536 kg.", []),
         ("CO2 is 441 kg/MWh, at 1 lb = 0.4536 kg.", ["441 kg/MWh"]),
-        ("A gigawatt is 1,000 MW. I run on Claude Sonnet 5.6, and the data is 1.8 h old.", []),
+        ("A gigawatt is 1,000 MW. This is version 0.2, I run on Claude Sonnet 5.6, and the data is 1.8 h old.", []),
+        ("Homes in Oregon pay 16.37 cents per kWh, and in Hawaii 49.68 cents.", []),
+        ("Homes in Oregon pay 17.63 cents per kWh.", ["17.63 cents per kWh"]),
         # two numbers of one list that the answer doesn't name
         ("The steepest drop was 1,646 MW.", []),
         ("The steepest drop was 1,746 MW.", ["1,746 MW"]),
