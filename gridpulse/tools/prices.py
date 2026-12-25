@@ -8,9 +8,9 @@ from typing import TYPE_CHECKING
 import pandas as pd
 
 from .. import day_ahead
-from .._time import age_hours, clock
+from .._time import clock, to_local, utc_now
 from ..prices import NOTES, comparable
-from ..regions import EVERYWHERE, MARKETS, REGIONS, BadQuestion, region_key
+from ..regions import EVERYWHERE, LOWER_48, MARKETS, REGIONS, BadQuestion, region_key
 from ._shared import rounded, when_read
 
 if TYPE_CHECKING:
@@ -168,7 +168,7 @@ def newest_prices(gp: GridPulse, iso="all") -> dict:
     )
     try:
         gas = gp.market.henry_hub(10).iloc[-1]
-        days = round(age_hours(gas["date"]) / 24)
+        days = (to_local(utc_now(), LOWER_48.tz).date() - gas["date"].date()).days  # by the calendar, as people count
         result["natural_gas"] = {
             "henry_hub_usd_per_mmbtu": rounded(gas["price_mmbtu"], 2),
             "day": _day(gas["date"]),

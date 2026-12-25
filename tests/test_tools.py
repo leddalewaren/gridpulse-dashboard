@@ -738,7 +738,7 @@ def test_prices_bring_the_gas_price_with_its_day(use):
     assert use("get_lmp", iso="all")["natural_gas"] == {
         "henry_hub_usd_per_mmbtu": 2.70,
         "day": "2026-12-22",
-        "age": "a daily price, 3 days old",
+        "age": "a daily price, 2 days old",  # it is still December 24 in the East
     }
 
 
@@ -933,7 +933,7 @@ def test_each_state_has_its_own_warning(use, monkeypatch):
     )
     table[["begins", "until"]] = table[["begins", "until"]].apply(pd.to_datetime)
     monkeypatch.setattr(Grid, "alerts_by_state", lambda self: table)
-    (warning,) = use("get_weather")["weather_warnings"]
+    (warning,) = use("get_weather")["weather_warnings_without_floods_and_advisories"]
     assert warning == {
         "warning": "Winter Storm Warning",
         "why_it_matters": "snow",
@@ -973,7 +973,7 @@ def test_no_warnings_says_which_ones_were_looked_for(use, monkeypatch):
     nothing = Grid().alerts_by_state().iloc[:0]
     monkeypatch.setattr(Grid, "alerts_by_state", lambda self: nothing)
     result = use("get_weather")
-    assert result["weather_warnings"] == []
+    assert result["weather_warnings_without_floods_and_advisories"] == []
     assert all(event.rsplit(" ", 1)[0].lower() in result["warnings_cover"] for event in EVENTS)
     assert "Floods, advisories, Alaska and Hawaii are not in here" in result["warnings_cover"]
 

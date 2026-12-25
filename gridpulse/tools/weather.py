@@ -87,7 +87,8 @@ def _warnings(table: pd.DataFrame) -> dict:
 
     kinds = ", ".join(dict.fromkeys(event.rsplit(" ", 1)[0].lower() for event in EVENTS))
     return {
-        "weather_warnings": [
+        # In the name, because an answer once said "none in the Carolinas" while twelve flood warnings were in force
+        "weather_warnings_without_floods_and_advisories": [
             {
                 "warning": event,
                 "why_it_matters": rows["why"].iloc[0],
