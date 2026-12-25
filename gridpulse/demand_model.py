@@ -168,7 +168,7 @@ def typical_error(region: str = "us48") -> str:
         return "The error of this forecast has not been measured."
     text = (
         f"In a backtest on {result['moments']} moments from {result['from']} to {result['to']}, the forecast was off "
-        f"by {row['error_day_1']}% on average for the first 24 hours and {row['error_day_2']}% for the next 24. "
+        f"by {row['error_day_1']}% on average for the first 24 hours and {row['error_day_2']}% for hours 25 to 48. "
         f"Assuming the same as the day before would have been off by {row['yesterday_day_1']}% and "
         f"{row['yesterday_day_2']}%."
     )
