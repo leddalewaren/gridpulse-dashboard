@@ -561,8 +561,9 @@ class QueueClient:
         """
         Power plants of 1 MW and more that are planned or being built, from EIA Form 860M, largest first.
 
-        Columns: iso, project, technology, capacity_mw, state, status, planned_year, online_date, lat, lon, source.
-        `online_date` is the first day of the planned month. `iso` is "other" for utilities that GridPulse doesn't know.
+        Columns: iso, project, company, technology, capacity_mw, county, state, status, planned_year, online_date, lat,
+        lon, source. `online_date` is the first day of the planned month. `iso` is "other" for utilities that GridPulse
+        doesn't know.
         """
         df, key = _planned_cache.get("860m", self._planned), region_key(iso)
         df = df[_fits(df, tech, min_mw, state=state).fillna(False)]
@@ -595,8 +596,10 @@ class QueueClient:
             {
                 "iso": df["Balancing Authority Code"].map(key_of).fillna("other"),
                 "project": _words(df["Plant Name"]),
+                "company": _words(df["Entity Name"]),
                 "technology": df["Technology"].map(technology),
                 "capacity_mw": pd.to_numeric(df["Nameplate Capacity (MW)"], errors="coerce"),
+                "county": _words(df["County"]),
                 "state": _words(df["Plant State"]),
                 "status": _words(df["Status"]).str.extract(r"^\((\w+)\)")[0].map(stages).fillna("Planned"),
                 "planned_year": pd.to_numeric(df["Planned Operation Year"], errors="coerce"),

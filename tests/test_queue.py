@@ -560,6 +560,7 @@ def test_planned_plants_say_the_same_as_the_original(eia):
     assert set(df["source"]) == {"EIA Form 860M, November 2026"}
     df = df.drop_duplicates("project").set_index("project")
     assert df.loc["La Paz Solar Tower", ["lat", "lon"]].tolist() == [33.917222, -114.2675]
+    assert df.loc["Riverton", ["company", "county"]].tolist() == ["Empire District Electric Co", "Cherokee"]
     assert df["status"][["Riverton", "Scholl Canyon", "La Paz Solar Tower"]].tolist() == [
         "Built, not running yet",  # (TS) Construction complete, but not yet in commercial operation
         "Under construction, more than half done",  # (V)

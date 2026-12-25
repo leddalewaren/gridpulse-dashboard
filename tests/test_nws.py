@@ -63,6 +63,20 @@ def test_warnings_by_state(service):
     ]
 
 
+def test_the_areas_of_a_warning_have_their_names(service, web):
+    def alert(codes, places):
+        ends = {"ends": "2026-12-26T07:00:00-05:00", "expires": "2026-12-26T07:00:00-05:00"}
+        return {"properties": {"event": "High Wind Warning", "geocode": {"UGC": codes}, "areaDesc": places, **ends}}
+
+    coast = alert(["MEZ030", "GMZ033", "MEZ029"], "Coastal Washington; The Sea; Coastal Hancock")
+    web.on("api.weather.gov", {"features": [coast, alert(["MEZ015", "MEZ016"], "Three; Names; For two")]})
+    (row,) = service.by_state().to_dict("records")
+    assert row["areas"] == 4 and row["names"] == [
+        "Coastal Hancock",
+        "Coastal Washington",
+    ]  # better none than a wrong one
+
+
 def test_warnings_by_region(service):
     assert service.alerts().values.tolist() == [
         ["caiso", "High Wind Warning", "CA"],

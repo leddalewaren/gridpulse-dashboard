@@ -77,17 +77,18 @@ class NWSClient(Source):
         "possible", a warning "expected or happening".
 
         Columns: state, tz (the clock of most people there), event, why, areas (number of counties or forecast zones),
-        begins (UTC, in the first of these areas), until (UTC, in the last of them). No rows means no warnings.
+        names (of these areas, as far as they are known), begins (UTC, in the first of them), until (UTC, in the last
+        of them). No rows means no warnings.
         """
         # A quiet day is a real answer, but the cache takes an empty table for a failure. So it stores a list.
         rows = _cache.get("active", readable(self.name, lambda: [self._active()]))[0]
         rows = [row for row in rows if row["until"] > utc_now()]  # an old copy can hold some that have ended
-        return pd.DataFrame(rows, columns=["state", "tz", "event", "why", "areas", "begins", "until"])
+        return pd.DataFrame(rows, columns=["state", "tz", "event", "why", "areas", "names", "begins", "until"])
 
     def _active(self) -> list[dict]:
         answer = self._http.get(URL, params={"status": "actual", "event": ",".join(EVENTS)})
         now = pd.Timestamp(utc_now())
-        found: dict[tuple[str, str], tuple[set, list, list]] = {}  # (event, state) -> areas, beginnings and ends
+        found: dict[tuple[str, str], tuple[dict, list, list]] = {}  # (event, state) -> areas, beginnings and ends
         for feature in answer.json()["features"]:
             alert = feature.get("properties") or {}
             ends = [_utc(alert[name]) for name in ("ends", "expires") if alert.get(name)]
@@ -97,10 +98,14 @@ class NWSClient(Source):
             if alert.get("event") not in EVENTS or alert.get("messageType") == "Cancel" or over:
                 continue
             begins = _utc(alert["onset"]) if alert.get("onset") else now
-            for area in (alert.get("geocode") or {}).get("UGC") or []:  # "OHC049": state, kind, number
+            codes = (alert.get("geocode") or {}).get("UGC") or []  # "OHC049": state, kind, number
+            names = (alert.get("areaDesc") or "").split("; ")  # in the same order, when there are as many
+            if len(names) != len(codes):
+                names = [None] * len(codes)
+            for area, name in zip(codes, names, strict=True):
                 if area[:2] in STATE_NAMES:  # "GMZ033" is the sea off Florida
-                    areas, beginnings, endings = found.setdefault((alert["event"], area[:2]), (set(), [], []))
-                    areas.add(area)
+                    areas, beginnings, endings = found.setdefault((alert["event"], area[:2]), ({}, [], []))
+                    areas[area] = name
                     beginnings.append(begins)
                     endings.append(ends[0])
         rows = [
@@ -110,6 +115,7 @@ class NWSClient(Source):
                 "event": event,
                 "why": EVENTS[event],
                 "areas": len(areas),
+                "names": sorted({name for name in areas.values() if name}),
                 "begins": min(beginnings),
                 "until": max(endings),
             }

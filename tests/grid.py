@@ -132,7 +132,7 @@ class Grid:
         return df.assign(city="Los Angeles")
 
     def alerts_by_state(self):
-        storm = {"tz": "America/New_York", "event": "Winter Storm Warning", "why": "snow", "areas": 26}
+        storm = {"tz": "America/New_York", "event": "Winter Storm Warning", "why": "snow", "areas": 26, "names": []}
         times = {"begins": T("2026-12-24 22:00"), "until": T("2026-12-25 15:00")}
         return pd.DataFrame([{"state": "MI", **storm, **times}])
 
@@ -167,6 +167,7 @@ class Grid:
 
     def planned(self, iso="all", **asked):
         plant = {"iso": "pjm", "project": "Big Sun", "technology": "Solar", "capacity_mw": 60.0, "state": "OH"}
+        plant |= {"company": "Sun & Co.", "county": ""}
         place = {"status": "Planned", "planned_year": 2028.0, "lat": 40.0, "lon": -83.0, "source": "EIA Form 860M"}
         begun = {"status": "Under construction, more than half done", "planned_year": 2027.0}
         df = pd.DataFrame([{**plant, **place}, {**plant, **place, **begun, "project": "Small Sun", "capacity_mw": 5.0}])

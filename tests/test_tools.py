@@ -112,7 +112,8 @@ def test_plants_that_are_not_begun_fill_the_list_when_few_are(use):
             return pd.concat([Grid.planned(self)] + [Grid.planned(self).head(1)] * 11, ignore_index=True)
 
     built = use("get_interconnection_queue", Many())["planned_or_being_built"]
-    assert (built["plants_found"], len(built["largest_being_built"]), len(built["largest_not_begun"])) == (13, 1, 9)
+    assert (built["plants_found"], len(built["largest_being_built"]), len(built["largest_not_begun"])) == (13, 1, 12)
+    assert built["largest_not_begun"][0]["company"] == "Sun & Co." and built["largest_not_begun"][0]["county"] is None
 
 
 def test_projects_whose_list_leaves_out_the_answer_are_named(use):
@@ -581,7 +582,7 @@ def test_each_state_has_its_own_warning(use, monkeypatch):
     storms = [("OR", 2, "2026-12-25 09:00", "2026-12-26 06:00"), ("WA", 1, "2026-12-24 21:00", "2026-12-25 18:00")]
     storms.append(("AK", 3, "2026-12-24 21:00", "2026-12-25 18:00"))
     table = pd.DataFrame(storms, columns=["state", "areas", "begins", "until"]).assign(
-        tz="America/Los_Angeles", event="Winter Storm Warning", why="snow"
+        tz="America/Los_Angeles", event="Winter Storm Warning", why="snow", names=[["Coast", "Hills"], [], []]
     )
     table[["begins", "until"]] = table[["begins", "until"]].apply(pd.to_datetime)
     monkeypatch.setattr(Grid, "alerts_by_state", lambda self: table)
@@ -590,10 +591,31 @@ def test_each_state_has_its_own_warning(use, monkeypatch):
         "warning": "Winter Storm Warning",
         "why_it_matters": "snow",
         "only_in": {
-            "Oregon": "2 areas, from 1:00 AM PST on Dec 25 until 10:00 PM PST on Dec 25",
+            "Oregon": "2 areas (Coast, Hills), from 1:00 AM PST on Dec 25 until 10:00 PM PST on Dec 25",
             "Washington": "1 area until 10:00 AM PST on Dec 25",
         },
     }
+
+
+def test_the_warnings_of_one_state_come_with_every_place(use, monkeypatch):
+    """Someone in Bangor had no power, and the agent couldn't tell whether the wind warning in Maine was for Bangor."""
+    names = ["Penobscot", "Hancock", "Knox", "Waldo", "Lincoln"]
+    maine = {**Grid().alerts_by_state().iloc[0].to_dict(), "state": "ME", "areas": 5, "names": names}
+    table = pd.concat([Grid().alerts_by_state(), pd.DataFrame([maine])], ignore_index=True)
+    monkeypatch.setattr(Grid, "alerts_by_state", lambda self: table)
+    result = use("get_weather", state="Maine")
+    (warning,) = result["weather_warnings"]
+    assert warning["only_in"] == {"Maine": f"5 areas ({', '.join(names)}) until 10:00 AM EST on Dec 25"}
+    assert result["warnings_cover"].startswith("Maine and these kinds: ") and "None of GridPulse" in result["cities"]
+    everywhere = use("get_weather")
+    assert everywhere["weather_warnings"][0]["only_in"]["Maine"].startswith("5 areas until")  # 26 names would be long
+    assert "warmest" in everywhere and "Ask with a state" in everywhere["warnings_cover"]
+
+
+def test_one_state_has_only_its_own_cities(use):
+    result = use("get_weather", state="ca")
+    assert [row["city"] for row in result["cities"]] == ["Los Angeles, CA"] and "warmest" not in result
+    assert "Unknown state 'Bavaria'" in use("get_weather", state="Bavaria")["error"]
 
 
 def test_no_warnings_says_which_ones_were_looked_for(use, monkeypatch):
@@ -603,7 +625,7 @@ def test_no_warnings_says_which_ones_were_looked_for(use, monkeypatch):
     result = use("get_weather")
     assert result["weather_warnings"] == []
     assert all(event.rsplit(" ", 1)[0].lower() in result["warnings_cover"] for event in EVENTS)
-    assert "Floods, advisories, Alaska and Hawaii are not in here" in result["warnings_cover"]
+    assert "Floods and advisories are not in here, nor are Alaska and Hawaii." in result["warnings_cover"]
 
 
 @pytest.mark.parametrize(
