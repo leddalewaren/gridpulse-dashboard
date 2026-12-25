@@ -13,7 +13,8 @@ from rich.table import Table
 
 from . import __version__, fuels
 from ._time import age_text
-from .regions import EVERYWHERE
+from .queue import URLS
+from .regions import EVERYWHERE, region_key
 
 console = Console()
 _region = click.option("--iso", default="all", show_default=True, help="A region such as caiso, or all")
@@ -211,6 +212,12 @@ def queue(iso, tech, state, status, min_mw, stats, csv):
             text(row.get("queue_date"), 10),
         )
     _show(df, table, csv)
+    if not csv and region_key(iso) == "all":  # or "nothing found" in Ohio would read like "nothing planned"
+        console.print(
+            f"From the lists of {', '.join(_label(key) for key in URLS)}. PJM, Bonneville and the utilities outside "
+            "the markets have no list that GridPulse can read.",
+            style="dim",
+        )
 
 
 @main.command("serve")

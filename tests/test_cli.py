@@ -58,8 +58,9 @@ def test_csv_is_nothing_but_csv(run, command):
     assert "iso" in df.columns and len(df)
 
 
-def test_nothing_found_is_said(run):
-    assert "Nothing found" in run("queue", "--tech", "nuclear").output
+def test_nothing_found_is_said_with_the_lists_that_were_searched(run):
+    shown = " ".join(run("queue", "--tech", "nuclear").output.split())
+    assert "Nothing found" in shown and "From the lists of MISO, CAISO, ERCOT" in shown and "PJM" in shown
 
 
 @pytest.mark.parametrize("problem", [SourceError("EIA", "did not answer in time"), ValueError("Unknown region 'mars'")])
