@@ -103,7 +103,7 @@ After each answer, code compares the figures in it with the tool results. A figu
 | `gridpulse/query_engine.py`, `tools/`, `checks.py` | The agent, its tools (one file for each subject) and the check of its figures. |
 | `web/` | A FastAPI backend and the page, in plain JavaScript without libraries. |
 
-`pip install pytest`, then `pytest`, runs more than 500 tests in seconds, without the internet.
+`pip install pytest`, then `pytest`, runs more than 800 tests in seconds, without the internet.
 
 ## What I'd fix next
 
