@@ -213,11 +213,11 @@ class GridPulse:
     # ── Weather warnings and what stands out ──────────────────────────────
 
     def alerts(self) -> pd.DataFrame:
-        """Active weather warnings that matter to a grid. Columns: iso, event, why, states, areas, until"""
+        """Active weather warnings that matter to a grid, for each main region. Columns: iso, event, states"""
         return self.weather_service.alerts()
 
     def alerts_by_state(self) -> pd.DataFrame:
-        """The same warnings by state. Columns: state, event, why, areas, until"""
+        """The same for every state. Columns: state, tz, event, why, areas, begins, until"""
         return self.weather_service.by_state()
 
     def signals(self) -> list[dict]:
@@ -238,7 +238,7 @@ class GridPulse:
             "prices": prices,
             "generation": lambda: intelligence.from_generation(self.generation_now("all")),
             "natural gas": lambda: intelligence.from_gas(self.market.henry_hub(), self.market.gas_storage()),
-            "weather warnings": lambda: intelligence.from_alerts(self.alerts()),
+            "weather warnings": lambda: intelligence.from_alerts(self.alerts_by_state()),
         }
         found, errors = together(rules, INNER + 1)
         signals = [signal for name in rules if name in found for signal in found[name]]

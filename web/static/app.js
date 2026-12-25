@@ -199,7 +199,7 @@ function drawTiles(now) {
       now.problems.alerts ? "–" : String(warned.length),
       warned.length === 1 ? "region" : "regions",
       now.problems.alerts ||
-        (warned.length ? warned.map((r) => place(r.iso)).join(", ") : "No warning that matters to a grid"),
+        (warned.length ? warned.map((r) => place(r.iso)).join(", ") : "None in the eight regions below"),
     ),
   );
 }
@@ -355,14 +355,15 @@ const LAYERS = {
         tip: (c) =>
           at[c] && [
             shapes.states[c].name,
-            at[c].map((a) => ({
-              value: a.event,
-              name: `${a.areas} ${a.areas === 1 ? "area" : "areas"}, until ${dayAndClock(a.until, EASTERN)}`,
-            })),
+            at[c].map((a) => {
+              const from = new Date(a.begins) > Date.now() ? `from ${dayAndClock(a.begins, a.tz)} ` : "";
+              const until = `until ${dayAndClock(a.until, a.tz)}`;
+              return { value: a.event, name: `${a.areas} ${a.areas === 1 ? "area" : "areas"}, ${from}${until}` };
+            }),
             at[c][0].why,
           ],
         note: Object.keys(at).length
-          ? "Heat, cold, ice, wind, storms and fire weather. Floods and marine warnings are left out."
+          ? "Heat, cold, snow, ice, wind, storms and fire weather. Floods, advisories and marine warnings are left out."
           : "There is no such warning anywhere in the country right now.",
       };
     },

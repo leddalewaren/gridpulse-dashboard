@@ -1,7 +1,8 @@
 """Weather warnings that can strain a grid.
 
-nws.json holds real warnings of December 24, 2026, without their long texts. They were counted by hand.
-nws_types.json is the National Weather Service's own list of names (api.weather.gov/alerts/types), read that day.
+nws.json holds real warnings of December 24, 2026, without their long texts, and nws_freeze.json some of the next
+morning. They were counted by hand. nws_types.json is the National Weather Service's own list of names
+(api.weather.gov/alerts/types), read on December 24.
 """
 
 import json
@@ -31,6 +32,13 @@ def warning(event, areas, ends="2026-12-26T00:00:00-06:00", kind="Alert", expire
     return {"type": "Feature", "properties": about}
 
 
+@pytest.fixture
+def morning(web, clock_at):
+    clock_at("2026-12-25 11:04")
+    web.on("api.weather.gov", (DATA / "nws_freeze.json").read_bytes())
+    return NWSClient()
+
+
 def wait(monkeypatch, hours):
     then = nws._cache._now() + hours * 3600
     monkeypatch.setattr(nws._cache, "_now", lambda: then)
@@ -43,31 +51,58 @@ def test_warnings_by_state(service):
         ("MA", "High Wind Warning"): (10, "12-25 06:00"),
         ("RI", "High Wind Warning"): (8, "12-25 06:00"),
         ("CA", "High Wind Warning"): (1, "12-26 15:00"),  # one zone in two messages. The later end counts
-        ("MI", "Winter Storm Watch"): (10, "12-25 09:00"),
         ("MI", "Winter Storm Warning"): (3, "12-25 12:00"),
         ("ID", "Winter Storm Warning"): (2, "12-26 00:00"),
         ("WA", "Winter Storm Warning"): (2, "12-26 00:00"),
         ("AK", "Blizzard Warning"): (2, "12-25 12:00"),
-    }  # the flood warning and the winter weather advisory in the file are no threat to a grid
+    }  # floods and advisories are left out, and the watch in Michigan was replaced by the warning a day before
+    assert service.by_state()["event"].unique().tolist() == [
+        "Blizzard Warning",
+        "High Wind Warning",
+        "Winter Storm Warning",
+    ]
 
 
-def test_warnings_by_region_with_the_widest_first(service):
-    df = service.alerts()
-    assert [(r.iso, r.event, r.states, r.areas, r.until) for r in df.itertuples()] == [
-        ("isone", "High Wind Warning", "MA, ME, RI", 33, T("2026-12-25 12:00")),
-        ("miso", "Winter Storm Watch", "MI", 10, T("2026-12-25 09:00")),
-        ("bpa", "Winter Storm Warning", "ID, WA", 4, T("2026-12-26 00:00")),
-        ("miso", "Winter Storm Warning", "MI", 3, T("2026-12-25 12:00")),
-        ("caiso", "High Wind Warning", "CA", 1, T("2026-12-26 15:00")),
+def test_warnings_by_region(service):
+    assert service.alerts().values.tolist() == [
+        ["caiso", "High Wind Warning", "CA"],
+        ["miso", "Winter Storm Warning", "MI"],
+        ["isone", "High Wind Warning", "MA, ME, RI"],
+        ["bpa", "Winter Storm Warning", "ID, WA"],
     ]  # Alaska belongs to none of the regions
-    assert df["why"].str.len().min() > 10
+
+
+def test_a_watch_that_was_replaced_or_called_off_is_gone(morning):
+    """The service keeps both on its list. Its text says "The Freeze Watch has been replaced"."""
+    texas = morning.by_state().query("state == 'TX'")
+    assert texas[["event", "areas", "until"]].values.tolist() == [["Freeze Warning", 13, T("2026-12-25 15:00")]]
+
+
+def test_each_state_has_its_own_times_and_its_own_clock(morning):
+    """In one row for the whole Northwest, Washington's storm lasted a day longer, because Oregon's did."""
+    storms = morning.by_state().query("event == 'Winter Storm Warning'").set_index("state")
+    assert {
+        state: (row.areas, f"{row.begins:%d %H:%M}", f"{row.until:%d %H:%M}") for state, row in storms.iterrows()
+    } == {
+        "WA": (7, "25 03:08", "26 00:00"),
+        "OR": (2, "26 09:00", "27 06:00"),
+        "CA": (1, "26 12:00", "27 06:00"),
+        "NV": (1, "26 12:00", "27 06:00"),
+    }
+    clocks = morning.by_state().set_index("state")["tz"].to_dict()
+    assert clocks["WY"] == "America/Denver" and clocks["NV"] == "America/Los_Angeles"
+    assert clocks["TX"] == "America/Chicago" and clocks["FL"] == clocks["NY"] == "America/New_York"
+
+
+def test_a_warning_without_a_beginning_is_in_force(service, web):
+    web.on("api.weather.gov", {"features": [warning("Tornado Warning", ["OKC109"])]})
+    assert service.by_state()["begins"].tolist() == [T("2026-12-25 01:52")]
 
 
 def test_a_state_with_two_grids_warns_both(service, web):
     web.on("api.weather.gov", {"features": [warning("Extreme Cold Warning", ["ILZ014", "INZ001", "OHZ049", "NDZ001"])]})
     df = service.alerts().set_index("iso")
     assert df["states"].to_dict() == {"pjm": "IL, IN, OH", "miso": "IL, IN, ND", "spp": "ND"}
-    assert df["areas"].to_dict() == {"pjm": 3, "miso": 3, "spp": 1}
 
 
 def test_a_cancelled_warning_is_gone_and_one_without_an_end_lasts_until_its_message_does(service, web):
@@ -83,6 +118,7 @@ def test_a_cancelled_warning_is_gone_and_one_without_an_end_lasts_until_its_mess
 def test_the_service_knows_every_warning_we_ask_for(service, web):
     names = json.loads((DATA / "nws_types.json").read_text())
     assert set(EVENTS) <= set(names)  # it has renamed several in the last years
+    assert {event.rsplit(" ", 1)[1] for event in EVENTS} == {"Warning", "Watch"}  # the page tells them apart by that
     service.by_state()
     asked = dict(web.requests[0].url.params)
     # The service refuses questions with a word it doesn't know, such as "limit"
@@ -91,26 +127,27 @@ def test_the_service_knows_every_warning_we_ask_for(service, web):
 
 def test_a_quiet_day_is_an_answer_and_is_remembered(service, web):
     web.on("api.weather.gov", {"type": "FeatureCollection", "features": []})
-    assert service.by_state().empty and service.alerts().empty and "areas" in service.alerts().columns
+    assert service.by_state().empty and service.alerts().empty and "states" in service.alerts().columns
     assert len(web.requests) == 1
 
 
-def test_when_the_service_is_down_the_last_warnings_stay_for_some_hours(service, web, monkeypatch):
+def test_when_the_service_is_down_the_last_warnings_stay_for_an_hour(service, web, monkeypatch):
     first = service.by_state()
     web.on("api.weather.gov", 503)
-    wait(monkeypatch, 1)
+    wait(monkeypatch, 0.9)
     assert set(service.by_state()["state"]) == set(first["state"])
-    wait(monkeypatch, 6)
+    wait(monkeypatch, 0.2)
     with pytest.raises(SourceError, match="The National Weather Service answered with error 503"):
         service.by_state()
 
 
 def test_a_warning_that_has_ended_is_not_active(service, web, monkeypatch, clock_at):
-    service.by_state()
+    clock_at("2026-12-25 05:30")
+    assert {"MA", "RI", "ME"} <= set(service.by_state()["state"])
     web.on("api.weather.gov", 503)
-    wait(monkeypatch, 5)
-    clock_at("2026-12-25 07:00")  # the wind in Massachusetts was expected to end at 06:00
-    assert not {"MA", "RI"} & set(service.by_state()["state"])
+    wait(monkeypatch, 0.6)
+    clock_at("2026-12-25 06:06")  # the wind in Massachusetts was expected to end at 06:00
+    assert not {"MA", "RI"} & set(service.by_state()["state"]) and "ME" in set(service.by_state()["state"])
 
 
 @pytest.mark.parametrize("answer", [{"title": "Unexpected Problem"}, "<html>We are down</html>"], ids=["note", "page"])
