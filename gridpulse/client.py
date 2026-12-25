@@ -123,6 +123,10 @@ class GridPulse:
         """The newest demand of each region as a share of the highest it has ever had."""
         return self._eia.grid_stress()
 
+    def demand_by_year(self, iso: str) -> pd.DataFrame:
+        """How much power one region used in every year since 2019. See EIAClient.demand_by_year."""
+        return self._eia.demand_by_year(iso)
+
     def total_demand(self) -> dict:
         """Demand of the Lower 48 states in the newest complete hour: datetime, mw, percent_of_record"""
         return self._eia.total_demand()

@@ -455,6 +455,19 @@ def test_a_year_of_power_in_each_state(web, clock_at):
     assert set(df["datetime"]) == {pd.Timestamp("2026-10-01")}
 
 
+def test_the_year_that_is_not_over_is_compared_with_the_same_days(web, clock_at):
+    clock_at("2025-03-02 12:00")  # 7 AM Eastern
+    days = pd.date_range("2024-01-01", "2025-03-02")
+    use = {2024: 1000, 2025: 1100}
+    rows = [{"period": f"{d:%Y-%m-%d}", "respondent": "ERCO", "value": str(use[d.year] * 1000)} for d in days]
+    rows[-1]["value"] = "5"  # today has only a few hours
+    web.on("daily-region-data", {"response": {"total": str(len(rows)), "data": rows[::-1]}})
+    df = EIAClient(KEY).demand_by_year("ercot")
+    assert df["year"].tolist() == [2024, 2025] and df["twh"].tolist() == [366.0, 66.0]  # 31 + 28 days, and March 1
+    assert df["last_day"].dt.strftime("%Y-%m-%d").tolist() == ["2024-12-31", "2025-03-01"]
+    assert pd.isna(df["change_pct"][0]) and df["change_pct"][1] == 8.2  # 60 days with 1,100 against 61 with 1,000
+
+
 def test_every_year_of_one_state(web, clock_at):
     clock_at(NOW)
     amounts = {("2005", "ALL"): 100, ("2005", "COW"): 80, ("2025", "ALL"): 120, ("2025", "WND"): 60}

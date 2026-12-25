@@ -71,7 +71,7 @@ It's a tool loop on the Claude API with eight tools:
 
 | Tool | What the agent can look up |
 |---|---|
-| Demand | the newest hour, whole days, and any day since 2019 beside today |
+| Demand | the newest hour, whole days, any day since 2019 beside today, and growth by year |
 | Demand forecast | the next 36 hours, with the error measured in the backtest |
 | Prices | by zone or hub, split into energy, congestion and losses |
 | Generation | by fuel, now and in the hours before, with batteries and imports |

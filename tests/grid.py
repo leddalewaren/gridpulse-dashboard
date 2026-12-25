@@ -44,6 +44,12 @@ class Grid:
         df = pd.DataFrame(rows)
         return df[df["iso"] != "us48"] if iso == "all" else df[df["iso"] == iso]
 
+    def demand_by_year(self, iso):
+        ends = pd.to_datetime(["2024-12-31", "2025-12-31", "2026-12-23"])
+        return pd.DataFrame(
+            {"year": ends.year, "last_day": ends, "twh": [460.0, 480.0, 500.0], "change_pct": [None, 4.3, 5.0]}
+        )
+
     def total_demand(self):
         return {"datetime": T("2026-12-25 00:00"), "mw": 511076.0, "percent_of_record": 67.1}
 

@@ -278,6 +278,17 @@ def test_a_day_that_is_not_there_is_refused_in_clear_words(use, iso, day, words)
     assert words in use("get_demand", LastYear(), iso=iso, day=day)["error"]
 
 
+def test_does_demand_grow(use):
+    r = use("get_demand", iso="ercot", by_year=True)
+    assert [(row["year"], row["twh"], row["change_percent"]) for row in listed(r["demand_by_year"])] == [
+        ("2024", 460.0, None),
+        ("2025", 480.0, 4.3),
+        ("2026 until December 23", 500.0, 5.0),
+    ]
+    assert "charging" not in r["notes"] and "charging" in use("get_demand", iso="caiso", by_year=True)["notes"]
+    assert "one region at a time" in use("get_demand", iso="all", by_year=True)["error"]
+
+
 def test_pjms_forecast_is_said_to_have_been_moved(use):
     assert "an hour early" in use("get_demand", iso="pjm")["notes"]
     assert "an hour early" not in use("get_demand", iso="ercot")["notes"]

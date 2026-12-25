@@ -55,7 +55,8 @@ DEFINITIONS = [
             "every whole day in GWh, the share of the record, how far off the operator's forecast was, and that "
             "forecast for the coming hours. For 'all': the newest hour of 18 regions side by side. Demand is usually "
             "1 to 3 hours old, and get_fuel_mix has it from the last minutes for caiso, ercot, miso, spp and bpa. With "
-            "'day', every hour of one past day since 2019 instead, to compare with last year for example."
+            "'day', every hour of one past day since 2019 instead, to compare with last year for example. With "
+            "'by_year', the total of every year since 2019, to see whether demand grows."
         ),
         "input_schema": {
             "type": "object",
@@ -75,6 +76,10 @@ DEFINITIONS = [
                     "type": "string",
                     "description": "One past day such as 2025-12-25, for one region or us48. A fair match for an "
                     "ordinary day a year ago is the same weekday, 364 days earlier.",
+                },
+                "by_year": {
+                    "type": "boolean",
+                    "description": "true for the total of each year, for one region or us48",
                 },
             },
             "required": ["iso"],
@@ -295,10 +300,12 @@ def _kind(key: str) -> str:
 # ── The tools ────────────────────────────────────────────────────────────────
 
 
-def _demand(gp: GridPulse, iso="all", hours=None, day=None) -> dict:
+def _demand(gp: GridPulse, iso="all", hours=None, day=None, by_year=False) -> dict:
     key = region_key(iso)
     if day:
         return _past_day(gp, key, day)
+    if by_year:
+        return _demand_by_year(gp, key)
     if key == "all":
         return _demand_everywhere(gp)
     region, hours = EVERYWHERE[key], _hours(hours, 12, 240) or 12
@@ -480,6 +487,37 @@ def _past_day(gp: GridPulse, key: str, day) -> dict:
         "no weather of past days."
     )
     return result
+
+
+def _demand_by_year(gp: GridPulse, key: str) -> dict:
+    """Is demand growing? A single day can't show it, because the weather hides it."""
+    if key == "all":
+        raise BadQuestion("Demand by year is there for one region at a time, or for us48")
+    df = gp.demand_by_year(key)
+    if df.empty:
+        return {"error": f"EIA has no demand by year for {EVERYWHERE[key].name}"}
+    over = lambda day: (day.month, day.day) == (12, 31)
+    return {
+        "region": EVERYWHERE[key].name,
+        **({"covers": _COVERS[key]} if key in _COVERS else {}),
+        "demand_by_year": _table(
+            [
+                {
+                    "year": f"{row.year}"
+                    if over(row.last_day)
+                    else f"{row.year} until {row.last_day:%B} {row.last_day.day}",
+                    "twh": _round(row.twh, 1),
+                    "change_percent": _round(row.change_pct, 1),
+                }
+                for row in df.itertuples()
+            ]
+        ),
+        "notes": "change_percent is against the year before, and for a year that isn't over against the same days of "
+        "the year before. Source: EIA's daily totals"
+        + (", in which the charging of California's batteries counts as demand" if key in ("caiso", "us48") else "")
+        + ". A hot summer or a cold winter moves a year by a few percent, and a region can gain or lose utilities. "
+        "Panels on roofs lower what the grid has to deliver.",
+    }
 
 
 def _demand_everywhere(gp: GridPulse) -> dict:

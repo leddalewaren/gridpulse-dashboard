@@ -583,6 +583,44 @@ class EIAClient(Source):
 
         return _retail_cache.get(sector_id, build)
 
+    def demand_by_year(self, iso: str) -> pd.DataFrame:
+        """
+        How much power one region used in every year since 2019, from EIA's daily totals. A year that isn't over is
+        compared with the same days of the year before.
+
+        Columns: year, last_day, twh, change_pct
+        """
+        key = region_key(iso)
+
+        def build():
+            raw = self._rows(
+                "/electricity/rto/daily-region-data/data/",
+                {
+                    "frequency": "daily",
+                    "data[0]": "value",
+                    "facets[type][0]": "D",
+                    "facets[respondent][0]": ISO_CODES[key],
+                    "facets[timezone][0]": "Eastern",
+                    "start": "2019-01-01",
+                    "sort[0][column]": "period",
+                    "sort[0][direction]": "desc",
+                },
+            )
+            if raw.empty:
+                return raw
+            twh = pd.to_numeric(raw["value"], errors="coerce") / 1e6
+            twh = twh.set_axis(pd.to_datetime(raw["period"])).dropna().sort_index()
+            twh = twh[twh.index.date < to_local(utc_now(), "America/New_York").date()]  # today isn't over
+            rows = []
+            for year, days in twh.groupby(twh.index.year):
+                last = days.index[-1]
+                before = twh[(twh.index.year == year - 1) & (twh.index <= last - pd.DateOffset(years=1))].sum()
+                change = round((days.sum() / before - 1) * 100, 1) if before else None
+                rows.append({"year": year, "last_day": last, "twh": round(days.sum(), 1), "change_pct": change})
+            return pd.DataFrame(rows)
+
+        return _retail_cache.get(f"demand by year {key}", build)
+
     def state_generation(self) -> pd.DataFrame:
         """
         What the power plants in each state ran on over the newest 12 months, about two months behind. Panels on roofs
