@@ -45,7 +45,7 @@ The page is open to your own computer only. `gridpulse serve --host 0.0.0.0` ope
 | What | Source | How old |
 |---|---|---|
 | Demand | EIA, and the operator's own numbers for California | 1 to 3 hours, under one in California |
-| Generation | the operators' own feeds for California, Texas, New York, the Midwest, the Great Plains and Bonneville, EIA for the rest and for the hours before, except in California | minutes, or a day from EIA |
+| Generation | the operators' own feeds, for the hours before too, except that the Midwest's are from EIA. EIA for the Mid-Atlantic (PJM) and the utilities | minutes, or a day from EIA |
 | Prices | the operators' own feeds | minutes. PJM publishes a day later |
 | Day-ahead prices, which only the agent has | the operators' own files, without PJM | settled the day before, for each hour of today and, from about noon, of tomorrow |
 | Projects waiting to connect | six operators' public queue lists | days to a month |
@@ -100,7 +100,7 @@ After each answer, code compares the figures in it with the tool results. A figu
 | `gridpulse/client.py` | The `GridPulse` object. The page, the command line and the agent all go through it. |
 | `gridpulse/demand_model.py`, `holidays.py` | The demand forecast. Its measured error is in `backtest.json`. |
 | `gridpulse/intelligence.py` | The "What stands out" list. Fixed rules, no AI. |
-| `gridpulse/query_engine.py`, `tools.py`, `checks.py` | The agent, its tools and the check of its figures. |
+| `gridpulse/query_engine.py`, `tools/`, `checks.py` | The agent, its tools (one file for each subject) and the check of its figures. |
 | `web/` | A FastAPI backend and the page, in plain JavaScript without libraries. |
 
 `pip install pytest`, then `pytest`, runs more than 500 tests in seconds, without the internet.

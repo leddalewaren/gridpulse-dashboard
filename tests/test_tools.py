@@ -10,6 +10,9 @@ from gridpulse._http import SourceError
 from gridpulse.checks import check
 from gridpulse.nws import EVENTS
 from gridpulse.nyiso import ZONES
+from gridpulse.regions import MAIN
+from gridpulse.tools._shared import COVERS, kind_of
+from gridpulse.tools.generation import _OWN_HOURS
 from tests.grid import NOW, Grid, demand_rows, generation
 
 
@@ -221,7 +224,7 @@ def test_a_region_says_what_it_covers_and_what_its_record_is(use):
     """Seattle isn't in Bonneville's demand, and EIA's highest hour isn't the operator's all-time peak."""
     r = use("get_demand", iso="ercot")
     assert "90% of Texas" in r["covers"] and "since July 2015" in r["record"]["meaning"]
-    assert set(tools._COVERS) == set(tools.MAIN) and "Seattle" in tools._COVERS["bpa"]
+    assert set(COVERS) == set(MAIN) and "Seattle" in COVERS["bpa"]
     everywhere = use("get_demand", iso="all")
     assert "since July 2015" in everywhere["notes"] and "Seattle" in everywhere["notes"]
 
@@ -363,7 +366,7 @@ def test_hours_that_are_missing_in_between_are_named(use, monkeypatch):
 
 def test_the_agent_knows_which_operators_publish_their_hours():
     operators = GridPulse(eia_api_key="k").operators
-    assert set(tools._OWN_HOURS) == {key for key, one in operators.items() if hasattr(one, "generation_history")}
+    assert set(_OWN_HOURS) == {key for key, one in operators.items() if hasattr(one, "generation_history")}
     (about,) = [d for d in tools.DEFINITIONS if d["name"] == "get_fuel_mix"]
     minutes_old = about["description"].split("Readings are minutes old")[0]
     assert all(key in minutes_old for key, one in operators.items() if hasattr(one, "generation") and key != "nyiso")
@@ -566,7 +569,7 @@ def test_a_region_says_what_it_is(use):
     result = use("get_renewable_summary")
     rows = result["regions_now"] + result["regions_with_old_readings_only"]
     assert {r["region"]: r["kind"] for r in rows} == {"CAISO": "ISO market", "PJM": "ISO market"}
-    assert [tools._kind(key) for key in ("bpa", "tva")] == ["federal agency, no market", "utility, no market"]
+    assert [kind_of(key) for key in ("bpa", "tva")] == ["federal agency, no market", "utility, no market"]
     assert result["highest"] == result["highest_of_the_seven_markets"]
     assert list(result["co2_lbs_per_mwh_now_lowest_first"]) == ["CAISO"]  # PJM's reading is from yesterday
 
@@ -920,8 +923,8 @@ def test_the_names_and_their_descriptions():
         "get_day_ahead_prices",
         "get_state_profile",
         "get_fuel_mix",
-        "get_weather",
         "get_renewable_summary",
+        "get_weather",
         "get_interconnection_queue",
     ]
     assert all(len(t["description"]) > 150 and t["input_schema"]["type"] == "object" for t in tools.DEFINITIONS)
