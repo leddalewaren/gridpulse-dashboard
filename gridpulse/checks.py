@@ -257,7 +257,9 @@ _FIELD_KINDS = [  # the first match on the field name wins
     (re.compile(r"mph"), "speed", 1),
     (re.compile(r"w_m2|wm2|sunlight"), "sunlight", 1),
     (re.compile(r"_f$|temp"), "temperature", 1),
+    (re.compile(r"(^|_)twh?$"), "power", 1_000_000),
     (re.compile(r"(^|_)gwh?$"), "power", 1000),
+    (re.compile(r"(^|_)kwh?$"), "power", 0.001),
     (re.compile(r"(^|_)mwh?$|capacity"), "power", 1),
     (re.compile(r"price|lmp|congestion|spread|usd|^energy$|^loss$|average$|highest$|lowest$"), "price", 1),
 ]

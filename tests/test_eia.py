@@ -406,7 +406,15 @@ def test_state_prices_skip_totals_and_compare_with_the_year_before(web, clock_at
     clock_at(NOW)
     months = [f"2026-{m:02d}" for m in range(10, 0, -1)] + ["2025-12", "2025-11", "2025-10"]
     rows = [
-        {"period": p, "stateid": s, "stateDescription": n, "price": "11" if i == 0 else "10"}
+        {
+            "period": p,
+            "stateid": s,
+            "stateDescription": n,
+            "price": "11" if i == 0 else "10",
+            "customers": "2000000",
+            "sales": "2000",
+            "revenue": "200",
+        }
         for s, n in (("OR", "Oregon"), ("US", "U.S. Total"), ("NEW", "New England"))
         for i, p in enumerate(months)
     ]
@@ -421,10 +429,28 @@ def test_state_prices_skip_totals_and_compare_with_the_year_before(web, clock_at
             "period": "2026-10",
             "avg_12m_cents_kwh": 10.0,
             "delta_pct": 10.0,
+            "year_before_cents_kwh": 10.0,
+            "bill_usd_month": 100.0,  # 200 million dollars from 2 million customers
+            "use_kwh_month": 1000,
         }
     ]
     with pytest.raises(ValueError, match="Unknown sector"):
         EIAClient(KEY).state_retail_prices("bakery")
+
+
+def test_a_year_of_power_in_each_state(web, clock_at):
+    clock_at(NOW)
+    months = [f"2026-{m:02d}" for m in range(10, 0, -1)] + ["2025-12", "2025-11", "2025-10"]
+    fuel = lambda place, code, gwh: [
+        {"period": p, "location": place, "fueltypeid": code, "generation": str(gwh)} for p in months
+    ]
+    rows = fuel("OK", "ALL", 100) + fuel("OK", "WND", 60) + fuel("OK", "NG", 30) + fuel("US", "ALL", 9000)
+    rows += fuel("PR", "ALL", 5) + fuel("CT", "ALL", 50) + fuel("CT", "NUC", 55)  # pumping water takes the difference
+    web.on("electric-power-operational-data", {"response": {"total": str(len(rows)), "data": rows}})
+    df = EIAClient(KEY).state_generation()
+    made = {iso: dict(zip(g["fuel_code"], g["mwh"] / 1000, strict=True)) for iso, g in df[df["mwh"] > 0].groupby("iso")}
+    assert made == {"OK": {"WND": 720, "NG": 360, "OTH": 120}, "CT": {"NUC": 660}}  # 12 months, and not 13
+    assert set(df["datetime"]) == {pd.Timestamp("2026-10-01")}
 
 
 def test_pjm_labels_its_forecast_by_the_start_of_the_hour(eia):

@@ -512,8 +512,11 @@ class EIAClient(Source):
         What customers paid for electricity in each state, by month, about two months behind.
 
         `sector`: 'industrial', 'commercial', 'residential' or 'all sectors'.
-        Columns: state, state_name, price_cents_kwh, period, avg_12m_cents_kwh, delta_pct
-        where delta_pct compares the newest month with the 12 months before it.
+        Columns: state, state_name, price_cents_kwh, period, avg_12m_cents_kwh, delta_pct, year_before_cents_kwh,
+        bill_usd_month, use_kwh_month
+        where delta_pct compares the newest month with the 12 months before it, and the last two are what an average
+        customer paid and used in a month, over the newest 12. A low price doesn't mean a low bill: homes in Oklahoma
+        pay less per kWh than in Colorado, use much more, and end up with the higher bill.
         """
         sector_id = {"industrial": "IND", "commercial": "COM", "residential": "RES", "all sectors": "ALL"}.get(
             sector.strip().lower()
@@ -527,6 +530,9 @@ class EIAClient(Source):
                 {
                     "frequency": "monthly",
                     "data[0]": "price",
+                    "data[1]": "customers",
+                    "data[2]": "sales",
+                    "data[3]": "revenue",
                     "facets[sectorid][0]": sector_id,
                     "start": f"{utc_now() - dt.timedelta(days=30 * 18):%Y-%m}",
                     "sort[0][column]": "period",
@@ -537,13 +543,16 @@ class EIAClient(Source):
             )
             if raw.empty:
                 return raw
-            raw["price"] = pd.to_numeric(raw["price"], errors="coerce")
+            for name in ("price", "customers", "sales", "revenue"):
+                raw[name] = pd.to_numeric(raw.get(name), errors="coerce")
+            raw["bill"], raw["use"] = (raw[name] * 1e6 / raw["customers"] for name in ("revenue", "sales"))  # millions
             states = raw[raw["stateid"].str.fullmatch(r"[A-Z]{2}") & (raw["stateid"] != "US")].dropna(subset=["price"])
             out = []
             for state, months in states.groupby("stateid"):
                 months = months.sort_values("period", ascending=False)
                 newest, before = months.iloc[0], months.iloc[1:13]["price"]
                 average = float(before.mean()) if len(before) >= 6 else None
+                year, last = months.set_index("period")["price"], f"{pd.Period(newest['period']) - 12}"
                 out.append(
                     {
                         "state": state,
@@ -552,8 +561,55 @@ class EIAClient(Source):
                         "period": newest["period"],
                         "avg_12m_cents_kwh": round(average, 3) if average else None,
                         "delta_pct": round((float(newest["price"]) / average - 1) * 100, 1) if average else None,
+                        "year_before_cents_kwh": round(float(year[last]), 2) if last in year else None,
+                        "bill_usd_month": round(months.iloc[:12]["bill"].mean(), 2),
+                        "use_kwh_month": round(months.iloc[:12]["use"].mean()) if months["use"].notna().any() else None,
                     }
                 )
             return pd.DataFrame(out)
 
         return _retail_cache.get(sector_id, build)
+
+    def state_generation(self) -> pd.DataFrame:
+        """
+        What the power plants in each state ran on over the newest 12 months, about two months behind. Panels on roofs
+        are left out, because EIA only estimates them.
+
+        The columns of every generation table, see `fuels.table`, with the state in `iso`, the last month in `datetime`
+        and the energy of all 12 months in `mwh`.
+        """
+        codes = {"COW": "COL", "NG": "NG", "NUC": "NUC", "HYC": "WAT", "WND": "WND", "SUN": "SUN", "GEO": "GEO"}
+        codes |= {"BIO": "BIO", "PET": "OIL"}
+
+        def build():
+            raw = self._rows(
+                "/electricity/electric-power-operational-data/data/",
+                {
+                    "frequency": "monthly",
+                    "data[0]": "generation",
+                    "facets[sectorid][0]": "99",  # all sectors
+                    **{f"facets[fueltypeid][{n}]": code for n, code in enumerate(("ALL", *codes))},
+                    "start": f"{utc_now() - dt.timedelta(days=30 * 16):%Y-%m}",
+                    "sort[0][column]": "period",
+                    "sort[0][direction]": "desc",
+                    "sort[1][column]": "location",
+                    "sort[1][direction]": "asc",
+                    "sort[2][column]": "fueltypeid",
+                    "sort[2][direction]": "asc",
+                },
+            )
+            if raw.empty:
+                return raw
+            rows = raw[raw["location"].str.fullmatch(r"[A-Z]{2}") & ~raw["location"].isin(["US", "PR"])]
+            newest = sorted(rows["period"].unique())[-12:]
+            rows = rows[rows["period"].isin(newest)].assign(
+                mwh=pd.to_numeric(rows["generation"], errors="coerce") * 1000
+            )
+            wide = rows.pivot_table(index="location", columns="fueltypeid", values="mwh", aggfunc="sum").fillna(0)
+            known = wide.reindex(columns=list(codes), fill_value=0).rename(columns=codes)
+            known["OTH"] = (wide["ALL"] - known.sum(axis=1)).clip(lower=0)  # what is pumped uphill can make it negative
+            long = known.rename_axis("iso").melt(ignore_index=False, var_name="fuel_code", value_name="mwh")
+            long = long.reset_index().assign(datetime=pd.Timestamp(newest[-1]))
+            return fuels.table(long, "EIA, 12 months")
+
+        return _retail_cache.get("generation", build)

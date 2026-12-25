@@ -106,11 +106,14 @@ DEFINITIONS = [
         },
     },
     {
-        "name": "get_retail_prices",
+        "name": "get_state_profile",
         "description": (
-            "What customers pay for electricity in each state, in cents per kWh: the newest month, about two months "
-            "old, where that puts the state among all of them, and the average of the 12 months before. This is the "
-            "price on people's bills. The wholesale price in get_lmp is something else."
+            "One state over the last 12 months on file, about two months old: what customers pay per kWh, the average "
+            "monthly bill and use, how that compares with the other states and with a year before, and what the "
+            "state's power plants ran on, in TWh and percent. The right tool for questions about bills, moving to "
+            "another state, 'how green is my state' and 'where does Ohio's power come from'. Without a state: the "
+            "most expensive and the cheapest ones. This is the price on people's bills. The wholesale price in get_lmp "
+            "is something else."
         ),
         "input_schema": {
             "type": "object",
@@ -118,7 +121,7 @@ DEFINITIONS = [
                 "state": {"type": "string", "description": "A state, such as 'OH'. Leave out to compare all states."},
                 "sector": {
                     "type": "string",
-                    "description": "residential (default), commercial, industrial or all sectors",
+                    "description": "Whose price: residential (default), commercial, industrial or all sectors",
                 },
             },
             "required": [],
@@ -821,37 +824,74 @@ def _renewables(gp: GridPulse, iso="all") -> dict:
     }
 
 
-def _retail(gp: GridPulse, state=None, sector="residential") -> dict:
-    df = gp.retail_prices(sector or "residential")
+def _state(gp: GridPulse, state=None, sector="residential") -> dict:
+    sector = sector or "residential"
+    df = gp.retail_prices(sector)
     if df.empty:
         return {"error": "EIA has no retail prices right now"}
     df = df.sort_values("price_cents_kwh", ascending=False).reset_index(drop=True)
     cents = lambda rows: {row.state_name: _round(row.price_cents_kwh, 2) for row in rows.itertuples()}
+    bills = lambda rows: {row.state_name: _round(row.bill_usd_month) for row in rows.itertuples()}
     month = df["period"].max()
-    result = {"sector": sector or "residential", "month": month, "age": f"from {pd.Period(month):%B %Y}"}
+    result = {"age": f"from {pd.Period(month):%B %Y}", "sector": sector}
     if state:
         word = state.strip().lower()  # Hawaii and Alaska have prices too, and `state_code` doesn't know them
         found = df[(df["state"].str.lower() == word) | (df["state_name"].str.lower() == word)]
         if found.empty:
             raise BadQuestion(f"Unknown state '{state}'. Write it as 'OH' or 'Ohio'")
         row = found.iloc[0]
-        result["state"] = {
+        more_than = lambda column: int((df[column] > row[column]).sum())
+        result |= {
             "state": row["state_name"],
-            "cents_per_kwh": _round(row["price_cents_kwh"], 2),
-            "month": row["period"],
-            "average_of_the_12_months_before_cents_per_kwh": _round(row["avg_12m_cents_kwh"], 2),
-            "states_that_pay_more": int(found.index[0]),
-            "states_that_pay_less": len(df) - 1 - int(found.index[0]),
+            "price": {
+                "month": row["period"],
+                "cents_per_kwh": _round(row["price_cents_kwh"], 2),
+                "a_year_before_cents_per_kwh": _round(row["year_before_cents_kwh"], 2),
+                "average_of_the_12_months_before_cents_per_kwh": _round(row["avg_12m_cents_kwh"], 2),
+                "states_with_a_higher_price": more_than("price_cents_kwh"),
+            },
+            "average_customer_per_month": {
+                "bill_usd": _round(row["bill_usd_month"]),
+                "use_kwh": _round(row["use_kwh_month"]),
+                "states_with_a_higher_bill": more_than("bill_usd_month"),
+                "over": "the newest 12 months",
+            },
+            "power_plants_in_the_state": _made_in(gp, row["state"]),
         }
-    result["most_expensive_cents_per_kwh"] = cents(df.head(5))
-    result["cheapest_cents_per_kwh"] = cents(df.tail(5)[::-1])
-    result["state_in_the_middle_cents_per_kwh"] = cents(df.iloc[[len(df) // 2]])
-    result["notes"] = (
-        "Source: EIA, monthly, with Washington DC as a state. It is the average that utilities took in per kWh sold, "
-        "with everything on the bill. It moves slowly and doesn't follow the wholesale price of the day. GridPulse "
-        "doesn't know the rates of a single utility."
-    )
-    return result
+    else:
+        by_bill = df.dropna(subset=["bill_usd_month"]).sort_values("bill_usd_month", ascending=False)
+        result["highest_average_bills_usd_per_month"] = bills(by_bill.head(5))
+        result["lowest_average_bills_usd_per_month"] = bills(by_bill.tail(5)[::-1])
+    return result | {
+        "states_counted": len(df),
+        "most_expensive_cents_per_kwh": cents(df.head(5)),
+        "cheapest_cents_per_kwh": cents(df.tail(5)[::-1]),
+        "state_in_the_middle_cents_per_kwh": cents(df.iloc[[len(df) // 2]]),
+        "notes": "Source: EIA, monthly, with Washington DC as a state. The price is what utilities took in per kWh "
+        "sold, with everything on the bill. It moves slowly and doesn't follow the wholesale price of the day. A low "
+        "price doesn't mean a low bill, because people in some states use far more. The plants in a state don't make "
+        "exactly the power used there, because states trade. GridPulse doesn't know the rates of a single utility.",
+    }
+
+
+def _made_in(gp: GridPulse, state: str) -> dict | str:
+    """What the plants in one state ran on over a year."""
+    try:
+        rows = gp.state_generation()
+        rows = rows[rows["iso"] == state]
+        sums = fuels.shares(rows).iloc[0]
+    except (RuntimeError, IndexError):
+        return "missing right now"
+    last = pd.Period(rows["datetime"].iloc[0], freq="M")
+    made = rows[rows["mwh"] > 0].sort_values("mwh", ascending=False)
+    return {
+        "months": f"{last - 11:%B %Y} to {last:%B %Y}",
+        "twh": _round(sums["total_mwh"] / 1e6, 1),
+        "percent_by_fuel": {row.fuel: _round(row.mwh / sums["total_mwh"] * 100, 1) for row in made.itertuples()},
+        "renewable_percent": sums["renewable_pct"],
+        "carbon_free_percent": sums["carbon_free_pct"],
+        "without": "solar panels on roofs",
+    }
 
 
 def _gw(mw: float) -> float:
@@ -1023,7 +1063,7 @@ _HANDLERS = {
     "get_weather": _weather,
     "get_renewable_summary": _renewables,
     "get_interconnection_queue": _queue,
-    "get_retail_prices": _retail,
+    "get_state_profile": _state,
 }
 
 

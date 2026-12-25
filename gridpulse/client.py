@@ -205,6 +205,10 @@ class GridPulse:
         """What customers pay for power in each state, by month. See EIAClient.state_retail_prices."""
         return self._eia.state_retail_prices(sector)
 
+    def state_generation(self) -> pd.DataFrame:
+        """What each state's power plants ran on over the last 12 months. See EIAClient.state_generation."""
+        return self._eia.state_generation()
+
     # ── Prices ────────────────────────────────────────────────────────────
 
     def lmp(self, iso: str = "all") -> pd.DataFrame:

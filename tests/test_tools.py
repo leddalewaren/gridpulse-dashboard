@@ -354,16 +354,32 @@ def test_a_forecast_that_is_not_out_yet_is_no_reason_to_give_up(use):
     assert "yet" in use("get_demand", AfterMidnight(), iso="pjm")["notes"]
 
 
-def test_what_homes_pay_is_the_newest_month_and_its_place_among_the_states(use):
-    """Why is power so cheap in Portland? It isn't, but the agent only knew wholesale prices."""
-    for name in ("OR", "oregon"):
-        state = use("get_retail_prices", state=name)["state"]
-        assert (state["cents_per_kwh"], state["states_that_pay_more"], state["states_that_pay_less"]) == (16.4, 2, 1)
-    result = use("get_retail_prices")
-    assert result["age"] == "from October 2026"
-    assert list(result["most_expensive_cents_per_kwh"])[0] == "Hawaii"
-    assert result["cheapest_cents_per_kwh"]["Utah"] == 12.8
-    assert "Unknown state 'Toronto'" in use("get_retail_prices", state="Toronto")["error"]
+def test_a_state_has_a_price_a_bill_and_a_year_of_power(use):
+    """The agent sent someone to Oklahoma for its low price. Homes there use so much that the bill is higher."""
+    for name in ("OK", "oklahoma"):
+        state = use("get_state_profile", state=name)
+        assert state["price"]["cents_per_kwh"] == 14.7 and state["price"]["states_with_a_higher_price"] == 3
+        customer = state["average_customer_per_month"]
+        assert (customer["bill_usd"], customer["use_kwh"], customer["states_with_a_higher_bill"]) == (154, 1107, 2)
+        made = state["power_plants_in_the_state"]
+        assert made["months"] == "November 2025 to October 2026" and made["twh"] == 95.0
+        assert made["percent_by_fuel"] == {"Wind": 47.4, "Natural Gas": 45.3, "Coal": 7.4}
+    everywhere = use("get_state_profile")
+    assert everywhere["age"] == "from October 2026" and "price" not in everywhere
+    assert list(everywhere["most_expensive_cents_per_kwh"])[0] == "Hawaii"
+    assert everywhere["cheapest_cents_per_kwh"]["Oklahoma"] == 14.7
+    assert list(everywhere["lowest_average_bills_usd_per_month"])[0] == "Colorado"
+    assert "Unknown state 'Toronto'" in use("get_state_profile", state="Toronto")["error"]
+
+
+def test_a_state_keeps_its_price_when_the_plants_are_missing(use):
+    class Silent(Grid):
+        def state_generation(self):
+            raise SourceError("EIA", "did not answer in time")
+
+    state = use("get_state_profile", Silent(), state="OK")
+    assert state["price"]["cents_per_kwh"] == 14.7 and state["power_plants_in_the_state"] == "missing right now"
+    assert use("get_state_profile", state="HI")["power_plants_in_the_state"] == "missing right now"
 
 
 def test_which_region_is_closest_to_its_record(use):
@@ -564,7 +580,7 @@ def test_the_names_and_their_descriptions():
         "get_demand",
         "get_ai_forecast",
         "get_lmp",
-        "get_retail_prices",
+        "get_state_profile",
         "get_fuel_mix",
         "get_weather",
         "get_renewable_summary",

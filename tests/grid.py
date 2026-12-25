@@ -175,9 +175,14 @@ class Grid:
         return (df if iso == "all" else df[df["iso"] == iso]).reset_index(drop=True)
 
     def retail_prices(self, sector="industrial"):
-        states = (("OH", "Ohio", 17.7), ("OR", "Oregon", 16.4), ("HI", "Hawaii", 49.7), ("UT", "Utah", 12.8))
-        rows = [{"state": code, "state_name": name, "price_cents_kwh": cents} for code, name, cents in states]
-        return pd.DataFrame(rows).assign(period="2026-10", avg_12m_cents_kwh=float("nan"), delta_pct=float("nan"))
+        columns = ["state", "state_name", "price_cents_kwh", "bill_usd_month", "use_kwh_month"]
+        states = [("OH", "Ohio", 17.7, 164, 877), ("OK", "Oklahoma", 14.7, 154, 1107), ("HI", "Hawaii", 49.7, 237, 516)]
+        rows = pd.DataFrame([*states, ("CO", "Colorado", 17.0, 116, 697)], columns=columns)
+        nothing = dict.fromkeys(["avg_12m_cents_kwh", "delta_pct", "year_before_cents_kwh"], float("nan"))
+        return rows.assign(period="2026-10", **nothing)
+
+    def state_generation(self):
+        return generation("OK", "2026-10-01", "EIA, 12 months", WND=45e6, NG=43e6, COL=7e6, GEO=0)
 
     def degree_days(self):
         return pd.DataFrame([{"state": "OH", "cooling": 900, "heating": 5000, "until": T("2026-12-22")}])
