@@ -357,7 +357,7 @@ const LAYERS = {
             shapes.states[c].name,
             at[c].map((a) => {
               const from = new Date(a.begins) > Date.now() ? `from ${dayAndClock(a.begins, a.tz)} ` : "";
-              const until = `until ${dayAndClock(a.until, a.tz)}`;
+              const until = `until ${a.until ? dayAndClock(a.until, a.tz) : "further notice"}`;
               return { value: a.event, name: `${a.areas} ${a.areas === 1 ? "area" : "areas"}, ${from}${until}` };
             }),
             at[c][0].why,
