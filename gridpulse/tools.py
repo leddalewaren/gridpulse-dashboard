@@ -47,7 +47,8 @@ DEFINITIONS = [
             "for the Lower 48 states together: the newest hour, the last N hours with the highest, lowest and average, "
             "every whole day in GWh, the share of the record, how far off the operator's forecast was, and that "
             "forecast for the coming hours. For 'all': the newest hour of 18 regions side by side. Demand is usually "
-            "1 to 3 hours old. Goes back 10 days at most."
+            "1 to 3 hours old, and get_fuel_mix has it from the last minutes for caiso, ercot, miso, spp and bpa. Goes "
+            "back 10 days at most."
         ),
         "input_schema": {
             "type": "object",
@@ -136,7 +137,10 @@ DEFINITIONS = [
         "input_schema": {
             "type": "object",
             "properties": {
-                "iso": {"type": "string", "description": f"One region: {_REGION}. Or 'all'."},
+                "iso": {
+                    "type": "string",
+                    "description": f"One region: {_REGION}. Or a utility outside the markets: {_UTILITIES}. Or 'all'.",
+                },
                 "hours": {
                     "type": "integer",
                     "description": "Hours of history to add (default 0, at most 48), with the energy of complete days. "
@@ -782,12 +786,34 @@ def _renewables(gp: GridPulse, iso="all") -> dict:
             for row in rows.itertuples()
         ]
 
+    def in_order(column: str, upwards: bool = False) -> dict:
+        rows = now.sort_values(column, ascending=upwards)
+        return {EVERYWHERE[iso].label: value for iso, value in zip(rows["iso"], rows[column], strict=True)}
+
+    main = df[df["iso"].isin(MAIN)]
+    share = lambda column: _round(main[column].sum() / main["total_mwh"].sum() * 100, 1)
     return {
         "highest": highest(now),
         "highest_of_the_seven_markets": highest(now[now["iso"].isin(MARKETS)]),
+        **(
+            {
+                "the_eight_main_regions_together": {
+                    "renewable_percent": share("renewable_mwh"),
+                    "carbon_free_percent": share("carbon_free_mwh"),
+                    "of_these_with_an_old_reading": [
+                        REGIONS[row.iso].label for row in main.itertuples() if age_hours(row.datetime) >= LIVE
+                    ],
+                }
+            }
+            if len(main) == len(MAIN)
+            else {}
+        ),
+        "carbon_free_percent_now_highest_first": in_order("carbon_free_pct"),
+        "co2_lbs_per_mwh_now_lowest_first": in_order("co2_lbs_mwh", upwards=True),
         "regions_now": listed(df[is_live]),
         "regions_with_old_readings_only": listed(df[~is_live]),
-        "notes": "Shares of generation inside the region, without imports. Renewable means solar, wind, hydro, "
+        "notes": "The regions are sorted by renewable share. Shares of generation inside the region, without imports. "
+        "Renewable means solar, wind, hydro, "
         "geothermal and biomass. Old readings don't belong in a ranking of now: solar is near zero at night. "
         "Each is one reading, not a typical, daily or yearly share. Hydro includes pumped storage in PJM and MISO. "
         "co2_lbs_per_mwh is estimated from U.S. average rates per fuel, not measured. It is the average of all plants "

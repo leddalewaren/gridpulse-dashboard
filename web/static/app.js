@@ -704,8 +704,9 @@ function loadFocus() {
     const zones = data.zones;
     $("prices-about").textContent =
       `${dollars(data.average)} per MWh on average, ${clock(zones[0].datetime, region.tz)}`;
+    const why = iso === "ercot" ? "full power lines keep" : "full power lines or losses keep"; // Texas doesn't price losses
     $("prices-note").textContent = [
-      `${zones[0].market.replace(/^\w/, (c) => c.toUpperCase())}. Where zones differ, full power lines or losses keep cheap power from getting there.`,
+      `${zones[0].market.replace(/^\w/, (c) => c.toUpperCase())}. Where zones differ, ${why} cheap power from getting there.`,
       data.note,
     ]
       .filter(Boolean)

@@ -45,7 +45,7 @@ The page is open to your own computer only. `gridpulse serve --host 0.0.0.0` ope
 | What | Source | How old |
 |---|---|---|
 | Demand | EIA, and the operator's own numbers for California | 1 to 3 hours, under one in California |
-| Generation | the operators' own feeds for California, Texas, New York, the Midwest, the Great Plains and Bonneville, EIA for the rest | minutes, or a day from EIA |
+| Generation | the operators' own feeds for California, Texas, New York, the Midwest, the Great Plains and Bonneville, EIA for the rest and for the hours before, except in California | minutes, or a day from EIA |
 | Prices | the operators' own feeds | minutes. PJM publishes a day later |
 | Projects waiting to connect | six operators' public queue lists | days to a month |
 | Planned plants, retail prices, gas | EIA | days to two months |

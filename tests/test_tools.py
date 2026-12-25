@@ -379,6 +379,7 @@ def test_a_region_says_what_it_is(use):
     assert {r["region"]: r["kind"] for r in rows} == {"CAISO": "ISO market", "PJM": "ISO market"}
     assert [tools._kind(key) for key in ("bpa", "tva")] == ["federal agency, no market", "utility, no market"]
     assert result["highest"] == result["highest_of_the_seven_markets"]
+    assert list(result["co2_lbs_per_mwh_now_lowest_first"]) == ["CAISO"]  # PJM's reading is from yesterday
 
 
 def test_the_source_of_demand_is_named_correctly(use):
