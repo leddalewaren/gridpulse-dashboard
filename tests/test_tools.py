@@ -7,6 +7,7 @@ import pytest
 
 from gridpulse import fuels, prices, tools
 from gridpulse._http import SourceError
+from gridpulse.checks import check
 from gridpulse.nws import EVENTS
 from tests.grid import NOW, Grid, demand_rows, generation
 
@@ -387,6 +388,17 @@ def test_the_gap_between_two_zones_is_taken_apart(use, monkeypatch):
         (market,) = use("get_lmp", iso=iso)["markets"]
         assert market["spread"] == 10
         assert market["spread_is_made_of"] == {"energy_usd": 0.0, "congestion_usd": 11.5, "loss_usd": -1.5}
+
+
+def test_californias_carbon_market_is_a_part_of_its_price(use, monkeypatch):
+    """A third of the price was in none of the parts, and the agent had to find out by itself what it is."""
+    row = {"zone": "NP15", "lmp": 40.27, "energy": 28.15, "congestion": 0.35, "loss": -0.41}
+    rows = [{"datetime": pd.Timestamp("2026-12-25 02:00"), **row}]
+    monkeypatch.setattr(Grid, "lmp", lambda self, iso: prices.table(rows, "caiso", "real-time, 5-min"))
+    (market,) = use("get_lmp", iso="caiso")["markets"]
+    assert market["zones"][0]["greenhouse_gas"] == 12.18 and "carbon market" in market["zones_note"]
+    result = [json.dumps(market)]
+    assert check("Of the $40.27/MWh, $12.18 is for carbon.", result)["unsourced"] == []
 
 
 def test_a_market_without_parts_has_no_empty_ones(use, monkeypatch):

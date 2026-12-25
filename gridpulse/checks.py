@@ -268,7 +268,7 @@ _FIELD_KINDS = [  # the first match on the field name wins
     (re.compile(r"(^|_)gwh?$"), "power", 1000),
     (re.compile(r"(^|_)kwh?$"), "power", 0.001),
     (re.compile(r"(^|_)mwh?$|capacity"), "power", 1),
-    (re.compile(r"price|lmp|congestion|spread|usd|^energy$|^loss$|average$|highest$|lowest$"), "price", 1),
+    (re.compile(r"price|lmp|congestion|spread|usd|greenhouse|^energy$|^loss$|average$|highest$|lowest$"), "price", 1),
 ]
 
 

@@ -36,6 +36,7 @@ log = logging.getLogger("gridpulse.tools")
 LIVE = 2  # hours. An older reading doesn't belong in a ranking of now
 HOUR = pd.Timedelta(hours=1)
 FIRST_DAY = dt.date(2019, 1, 1)  # of EIA's hourly demand
+PRICE_PARTS = ("energy", "congestion", "loss", "greenhouse_gas")
 _REGION = (
     "caiso (California), ercot (Texas), miso (Midwest), pjm (Mid-Atlantic to Chicago), nyiso (New York), isone (New "
     "England), spp (Great Plains) or bpa (Bonneville, federal power in the Northwest, without Seattle and Portland)"
@@ -621,6 +622,8 @@ def _prices(gp: GridPulse, iso="all") -> dict:
         }
     markets = []
     for market, zones in df.groupby("iso", sort=False):
+        if market == "caiso":  # its price has a fourth part. The file has it too, and it is what the others leave
+            zones = zones.assign(greenhouse_gas=zones["lmp"] - zones["energy"] - zones["congestion"] - zones["loss"])
         group = comparable(zones)
         if group.empty:
             continue
@@ -634,7 +637,7 @@ def _prices(gp: GridPulse, iso="all") -> dict:
             "spread": _round(top["lmp"] - bottom["lmp"], 2),
             **_when(group["datetime"].max(), market),
         }
-        parts = [part for part in ("energy", "congestion", "loss") if zones[part].notna().any()]
+        parts = [part for part in zones.columns if part in PRICE_PARTS and zones[part].notna().any()]
         gaps = {f"{part}_usd": _round(top[part] - bottom[part], 2) for part in parts}
         if any(gaps.values()):  # one model got the sign of the losses wrong when it had to take them apart itself
             entry["spread_is_made_of"] = {part: gap for part, gap in gaps.items() if gap is not None}
