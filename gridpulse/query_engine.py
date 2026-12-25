@@ -216,7 +216,7 @@ def _run_tool(name: str, inputs: dict, gp: "GridPulse") -> str:
             if df.empty:
                 return json.dumps({"error": "no data returned"})
             df["datetime"] = df["datetime"].dt.strftime("%Y-%m-%dT%H:%M")
-            return df.tail(200).to_json(orient="records")
+            return df.head(200).to_json(orient="records")  # rows arrive newest first
 
         elif name == "get_ai_forecast":
             import pandas as pd
@@ -266,7 +266,7 @@ def _run_tool(name: str, inputs: dict, gp: "GridPulse") -> str:
             if df.empty:
                 return json.dumps({"error": "no fuel mix data"})
             df["datetime"] = df["datetime"].dt.strftime("%Y-%m-%dT%H:%M")
-            return df.tail(300).to_json(orient="records")
+            return df.head(300).to_json(orient="records")  # rows arrive newest first
 
         elif name == "get_weather":
             df = gp._market.weather()
