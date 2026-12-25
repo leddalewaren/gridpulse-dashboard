@@ -41,11 +41,85 @@ def test_sunlight_is_a_real_reading_now(use):
 
 
 def test_an_empty_queue_search_does_not_read_like_all_is_well(use):
-    result = use("get_interconnection_queue", tech="nuclear")
+    result = use("get_interconnection_queue", tech="nuclear")["asked_to_connect"]
     assert result["projects_found"] == 0 and "were not searched" in result["notes"]
     assert {"region": "PJM", "problem": "PJM has no public file"} in result["lists_searched"]
     # Another region's list has another date, and one question about Texas got the wrong one
-    assert [r["region"] for r in use("get_interconnection_queue", iso="pjm")["lists_searched"]] == ["PJM"]
+    lists = use("get_interconnection_queue", iso="ercot")["asked_to_connect"]["lists_searched"]
+    assert lists == [{"region": "ERCOT", "projects": 1, "as_of": "2026-12-01"}]
+
+
+def test_projects_in_a_state_are_counted(use):
+    """ "I can't give you a Nevada total", said the agent. The table had 22 projects."""
+    result = use("get_interconnection_queue", state="Nevada", tech="battery")["asked_to_connect"]
+    assert (result["projects_found"], result["total_gw"]) == (1, 0.15)
+    assert "A large part of Nevada is served by NV Energy" in result["notes"] and "cannot_tell" not in result
+    assert "whole project" in result["notes"]  # 150 MW is the solar farm with its battery
+
+
+def test_signed_agreements_are_counted_by_year(use):
+    """Of 36 GW of storage with an agreement in Texas, the agent saw 0.6, and nothing of when it is due."""
+    result = use("get_interconnection_queue", iso="ercot", tech="battery", status="agreement signed")
+    assert result["asked_to_connect"]["by_planned_year"] == [{"year": "2027", "projects": 1, "gw": 0.045}]
+    assert "ERCOT lists every project with one technology" in result["asked_to_connect"]["notes"]
+    assert "hybrid" not in use("get_interconnection_queue", iso="caiso")["asked_to_connect"]["notes"]
+
+
+def test_what_is_being_built_stands_apart_from_what_was_asked_for(use):
+    result = use("get_interconnection_queue", state="OH")
+    assert result["asked_to_connect"]["projects_found"] == 0
+    built = result["planned_or_being_built"]
+    assert built["by_stage"] == [
+        {"stage": "Planned", "plants": 1, "gw": 0.06},
+        {"stage": "Under construction", "plants": 1, "gw": 0.005},  # and not 0.0
+    ]
+    assert [row["plant"] for row in built["largest_being_built"]] == ["Small Sun"]
+    assert built["largest_not_begun"][0]["planned_start"] == "2028-06"
+
+
+def test_a_region_without_a_list_still_has_its_planned_plants(use):
+    """The agent used to say it had nothing on new plants in PJM."""
+    result = use("get_interconnection_queue", iso="PJM", min_mw=50)
+    assert "no file that a program can download" in result["asked_to_connect"]["problem"]
+    assert result["planned_or_being_built"]["plants_found"] == 1
+    assert result["searched_for"] == {"iso": "pjm", "min_mw": 50}  # or the check calls "over 50 MW" made up
+
+
+def test_plants_that_are_not_begun_fill_the_list_when_few_are(use):
+    """With at most four of them, the agent could name only four of the five gas plants planned in PJM."""
+
+    class Many(Grid):
+        def planned(self, **asked):
+            return pd.concat([Grid.planned(self)] + [Grid.planned(self).head(1)] * 11, ignore_index=True)
+
+    built = use("get_interconnection_queue", Many())["planned_or_being_built"]
+    assert (built["plants_found"], len(built["largest_being_built"]), len(built["largest_not_begun"])) == (13, 1, 9)
+
+
+def test_projects_whose_list_leaves_out_the_answer_are_named(use):
+    unclear = use("get_interconnection_queue", state="IA")["asked_to_connect"]["cannot_tell"]
+    assert (unclear["projects"], unclear["gw"], unclear["regions"]) == (1, 0.09, ["MISO"])
+
+
+def test_one_source_of_new_plants_can_fail_alone(use):
+    class Half(Grid):
+        def planned(self, **asked):
+            raise SourceError("EIA", "did not answer in time")
+
+    class None_(Half):
+        def queue(self, **asked):
+            raise SourceError("The grid operators' queue lists", "could not be read")
+
+    result = use("get_interconnection_queue", Half())
+    assert result["planned_or_being_built"] == {"problem": "EIA did not answer in time"}
+    assert result["asked_to_connect"]["projects_found"] == 4
+    error = use("get_interconnection_queue", None_())["error"]
+    assert "could not be read" in error and "EIA did not answer in time" in error
+
+
+def test_the_same_words_for_the_whole_country_and_a_clear_no_for_other_countries(use):
+    assert use("get_interconnection_queue", iso="us") == use("get_interconnection_queue")
+    assert "Unknown state 'Ontario'" in use("get_interconnection_queue", state="Ontario")["error"]
 
 
 def test_the_national_total_is_given_in_gigawatts_and_not_left_to_adding_up(use):
@@ -236,7 +310,7 @@ def test_a_ranking_keeps_old_readings_apart(use):
 
 def test_missing_numbers_become_null_and_the_text_is_valid_json(use):
     assert use("get_weather")["cities"][0]["next_12_hours"]["most_sunlight_w_m2"] == 0
-    assert use("get_interconnection_queue")["largest"][0]["planned_online"] is None
+    assert use("get_interconnection_queue")["asked_to_connect"]["largest"][0]["planned_online"] is None
 
 
 @pytest.mark.parametrize(
