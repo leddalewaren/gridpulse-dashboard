@@ -1,5 +1,5 @@
 // The panel where people ask questions. It shows the answer, what was looked up for it, and whether the
-// figures in the answer were found in the data.
+// figures in the answer come from the data or follow from it.
 
 import { h, plain } from "./format.js";
 
@@ -15,6 +15,7 @@ const TOOLS = {
   get_demand: "Demand",
   get_ai_forecast: "Demand forecast",
   get_lmp: "Prices",
+  get_retail_prices: "What customers pay",
   get_fuel_mix: "Generation",
   get_weather: "Weather",
   get_renewable_summary: "Renewable share",
@@ -121,12 +122,12 @@ function proof(result) {
       ? h(
           "p",
           { class: "verdict bad" },
-          `▲ ${checked}, ${lost.length} not found in the data: ${lost.join(", ")}${said}`,
+          `▲ ${checked}, ${lost.length} not traced to the data: ${lost.join(", ")}${said}`,
         )
       : !repeated.length
-        ? h("p", { class: "verdict" }, `✓ ${checked}, ${count === 1 ? "" : "all "}found in the data`)
+        ? h("p", { class: "verdict" }, `✓ ${checked}, ${count === 1 ? "" : "all "}traced to the data`)
         : found
-          ? h("p", { class: "verdict" }, `✓ ${checked}, ${found} found in the data${said}`)
+          ? h("p", { class: "verdict" }, `✓ ${checked}, ${found} traced to the data${said}`)
           : h("p", { class: "verdict said" }, `○ ${checked}${said}`);
   return h("div", { class: "proof" }, looked.length ? h("div", { class: "looks" }, looked) : null, verdict);
 }

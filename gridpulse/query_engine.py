@@ -48,8 +48,9 @@ memory, not even roughly and not when someone asks for a guess.
 Never say that an operator or a source doesn't publish it.
 - Explaining how the grid or a market works needs no look-up. Leave figures out of explanations, except this one \
 yardstick: 1 MW is what about 800 average U.S. homes use.
-- A program compares every figure in your answer with the tool results, and shows the reader what it finds. If you \
-work something out from several figures, write the calculation out, such as 22,188 − 17,311 = 4,877 MW.
+- A program compares every figure in your answer with the tool results, and shows the reader what it finds. It \
+follows changed units, and the difference, sum or share of two figures. Write out only what takes more than that, such \
+as 22,188 − 17,311 − 1,383 = 3,494 MW.
 
 Reading the results
 - Each result gives the time of the reading and its age. State the time. Anything more than two hours old is not \
@@ -251,7 +252,7 @@ def _send_back(text: str, results: list[str], unsourced: list[str]) -> str:
         problem = "These figures are not in any tool result, and don't follow from them: " + ", ".join(unsourced) + "."
     return (
         f"[Automatic check, not the reader] {problem} If one is your own arithmetic, check it, keep it, and write the "
-        "calculation out with its numbers, such as 22,188 − 17,311 = 4,877 MW. Otherwise look it up, correct it or "
-        "leave it out. Change nothing else and don't make the answer longer than that needs. Then give the reader the "
-        "whole answer again, without mentioning this check."
+        "calculation out, such as 22,188 − 17,311 − 1,383 = 3,494 MW. Otherwise look it up, correct it or leave it "
+        "out. Change nothing else and don't make the answer longer than that needs. Then give the reader the whole "
+        "answer again, without mentioning this check."
     )
