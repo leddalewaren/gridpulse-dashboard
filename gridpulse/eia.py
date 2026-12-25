@@ -42,7 +42,7 @@ STATE_FUELS = {"COW": "COL", "NG": "NG", "NUC": "NUC", "HYC": "WAT", "WND": "WND
 STATE_FUELS |= {"BIO": "BIO", "PET": "OIL"}
 
 # What EIA calls "Other" is something definite in two regions. In California it is batteries: 6,305 MW in the hour
-# to 6 PM on December 23, 2026, when CAISO had 7,226 MW of batteries and no other. In New England it is wood, waste
+# to 6 PM on December 23, 2026, when CAISO had 7,154 MW of batteries and no other. In New England it is wood, waste
 # and landfill gas, by comparison with EIA's survey of power plants from June to October 2026.
 OTHER_IS = {"caiso": "BAT", "isone": "BIO"}
 

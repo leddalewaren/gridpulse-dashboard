@@ -55,7 +55,7 @@ def main():
 
 @main.command("fuel-mix")
 @_region
-@click.option("--hours", default=0, help="Hourly history instead of right now, in most regions about a day old")
+@click.option("--hours", default=0, help="Hourly history instead of right now. In some regions it ends about a day ago")
 @_csv
 def fuel_mix(iso, hours, csv):
     """What is generating power right now, by fuel (MW)."""

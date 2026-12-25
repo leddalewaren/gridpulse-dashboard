@@ -19,7 +19,7 @@ from .caiso import CAISOClient
 from .eia import MAX_HOURS, EIAClient
 from .ercot import ERCOTClient
 from .forecasting import ForecastEngine
-from .isone import ISONEClient
+from .isone import ISONEClient, ISONEPrices
 from .market import MarketClient
 from .miso import MISOClient
 from .nws import NWSClient
@@ -103,12 +103,10 @@ class GridPulse:
             "nyiso": NYISOClient(),
             "spp": SPPClient(),
             "bpa": BPAClient(),
+            "isone": ISONEPrices(user, password) if user and password else ISONEClient(),
         }
         if pjm_key:
             self.operators["pjm"] = PJMClient(pjm_key)
-        self.new_england = ISONEClient(user, password)  # without an account it still has the day-ahead prices
-        if user and password:
-            self.operators["isone"] = self.new_england
         self.market = MarketClient(key)
         self.weather_service = NWSClient()
         self.projects = QueueClient()
@@ -139,36 +137,46 @@ class GridPulse:
         """
         Hourly generation by fuel, newest first. Each time is the end of its hour. For right now, use `generation_now`.
 
-        California's is from its own operator and an hour or so behind. The others are from EIA, about a day behind, and
-        so is California's if its operator doesn't answer. `source` says which it is.
+        Six operators publish these hours themselves, up to the last full one. Texas has only yesterday and today, and
+        Bonneville a week. The other regions are from EIA and end about a day ago. EIA also stands in for an operator
+        that doesn't answer or has less than half of the hours. `source` says which it is, and a region never has both,
+        because they don't count alike.
         """
         key = region_key(iso)
-        own = self._from_california(start, end, hours) if key in ("all", "caiso") else pd.DataFrame()
-        if key == "caiso" and len(own):
-            return own
+        own = self._from_operators(list(REGIONS) if key == "all" else [key], start, end, hours)
+        if key in own:
+            return own[key]
         df = self._eia.fuel_mix(iso=key, start=start, end=end, hours=hours)
-        if own.empty:
+        if not own:
             return df
-        df = pd.concat([own, df[df["iso"] != "caiso"]])
+        df = pd.concat([*own.values(), df[~df["iso"].isin(list(own))]])
         return df.sort_values(["datetime", "iso", "fuel"], ascending=[False, True, True]).reset_index(drop=True)
 
-    def _from_california(self, start: str | None, end: str | None, hours: int) -> pd.DataFrame:
-        """The same table from its operator, and an empty one if it doesn't answer in time."""
+    def _from_operators(
+        self, regions: list[str], start: str | None, end: str | None, hours: int
+    ) -> dict[str, pd.DataFrame]:
+        """The same table by region, from the operators that have at least half of these hours and answer in time."""
         last, hours = pd.Timestamp(end or utc_now()), max(1, min(int(hours), MAX_HOURS))
         first = pd.Timestamp(start) if start else last - pd.Timedelta(hours=hours + 2)
         if (days := (last - first).days) > MAX_HOURS / 24 + 1:
-            return pd.DataFrame()  # there is a file for every day, and that would be too many
-        job = lambda: self.operators["caiso"].generation_history(first, last)
-        found, failed = together({"it": job}, 5 + days / 2)
-        if failed:
-            log.warning("California's generation is from EIA: %s", failed["it"])
-            return pd.DataFrame()
-        df = found["it"].sort_values(["datetime", "fuel"], ascending=[False, True]).reset_index(drop=True)
-        return df if start else df[df["datetime"] > df["datetime"].max() - pd.Timedelta(hours=hours)]
+            return {}  # most have a file for every day, and that would be too many
+        clients = {key: self.operators.get(key) for key in regions}
+        clients = {key: client for key, client in clients.items() if hasattr(client, "generation_history")}
+        jobs = {key: partial(client.generation_history, first, last) for key, client in clients.items()}
+        found, failed = together(jobs, 5 + days / 2)
+        for key, error in failed.items():
+            log.warning("The hours of %s are from EIA: %s", key, error)
+        own, asked = {}, (last - first) / pd.Timedelta(hours=1) - 2
+        for key, df in found.items():
+            if not start:
+                df = df[df["datetime"] > df["datetime"].max() - pd.Timedelta(hours=hours)]
+            if df["datetime"].nunique() >= asked / 2:
+                own[key] = df.sort_values(["datetime", "fuel"], ascending=[False, True]).reset_index(drop=True)
+        return own
 
     def generation_now(self, iso: str = "all") -> pd.DataFrame:
         """
-        The newest generation by fuel. Six operators publish a feed of their own every five minutes. If one
+        The newest generation by fuel. Seven operators publish a feed of their own every five minutes. If one
         of those fails, and for all other regions, this is EIA's newest hour. `source` says which it is.
         """
         key = region_key(iso)
@@ -255,9 +263,8 @@ class GridPulse:
                 f"There are no day-ahead prices for {EVERYWHERE[key].name}. Markets with them: "
                 f"{', '.join(day_ahead.COME_OUT)}"
             )
-        clients = {**self.operators, "isone": self.new_england}
         jobs = {
-            (market, day): partial(clients[market].day_ahead, day)
+            (market, day): partial(self.operators[market].day_ahead, day)
             for market in (day_ahead.COME_OUT if key == "all" else [key])
             for day in day_ahead.days(market)
         }
@@ -273,7 +280,7 @@ class GridPulse:
     def missing_key(self, market: str) -> list[str] | None:
         """How to get the key for a market's prices, if it needs one and none is set."""
         steps = {"pjm": PJM_STEPS, "isone": ISONE_STEPS}
-        return None if market in self.operators else steps.get(market)
+        return None if hasattr(self.operators.get(market), "prices") else steps.get(market)
 
     def state_prices(self, state: str) -> pd.DataFrame:
         """The newest prices that matter in one state, given as "PA". Same columns as `lmp`."""
@@ -344,7 +351,7 @@ class GridPulse:
         run(self, host, port)
 
     def close(self):
-        clients = [self._eia, self.market, self.weather_service, self.projects, self.sites, self.new_england]
+        clients = [self._eia, self.market, self.weather_service, self.projects, self.sites]
         for client in [*clients, *self.operators.values()]:
             client.close()
 
@@ -355,4 +362,6 @@ class GridPulse:
         self.close()
 
     def __repr__(self):
-        return f"GridPulse({len(REGIONS)} regions, prices for {', '.join(k for k in MARKETS if k in self.operators)})"
+        return (
+            f"GridPulse({len(REGIONS)} regions, prices for {', '.join(k for k in MARKETS if not self.missing_key(k))})"
+        )

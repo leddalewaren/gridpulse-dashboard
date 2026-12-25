@@ -13,12 +13,16 @@ import pandas as pd
 from . import day_ahead, fuels, prices
 from ._cache import Cache
 from ._http import Source, SourceError, readable
+from ._readings import averages, by_code
+from ._time import utc_now
+from ._together import optional
 
 PRICES_URL = "https://portal.spp.org/file-browser-api/download/{folder}"
 NEWEST_FILE = "/RTBM-LMP-SL-latestInterval.csv"
 # 4 MB. The operator's price map has the hubs alone, but three hours later
 DAY_AHEAD_FILE = "/{day:%Y/%m}/By_Day/DA-LMP-SL-{day:%Y%m%d}0100.csv"
-FUEL_URL = "https://portal.spp.org/chart-api/gen-mix/asFile"
+FUEL_URL = "https://portal.spp.org/chart-api/gen-mix/asFile"  # the last two hours
+YEAR_URL = "https://portal.spp.org/chart-api/gen-mix-365/asFile"  # oldest first
 
 # The file has about a thousand places. These are the market's own hubs. The West hub is new: in April
 # 2026 SPP's market took in parts of the Rocky Mountain states.
@@ -79,21 +83,35 @@ class SPPClient(Source):
         )
 
     def generation(self) -> pd.DataFrame:
-        return _generation_cache.get("now", readable(self.name, self._generation))
+        return fuels.tabulate(self._newest().tail(1), "spp", self.name, "5-min")
 
-    def _generation(self) -> pd.DataFrame:
-        df = pd.read_csv(io.BytesIO(self._http.get(FUEL_URL).content))
+    def generation_history(self, first: dt.datetime, last: dt.datetime) -> pd.DataFrame:
+        """
+        The same as hourly averages between two UTC times of the last year.
+
+        The long file was written at 5 AM Central on December 25, 2026, and not again in the two hours after. The short
+        one has the last two hours, so by day the hours in between are missing.
+        """
+        days = (utc_now() - first).days + 1
+        year = _generation_cache.get(days, readable(self.name, lambda: self._year(days)))
+        hours = averages(pd.concat([year, optional(self._newest)]))[first:last]
+        return fuels.tabulate(hours, "spp", self.name, "hourly averages")
+
+    def _newest(self) -> pd.DataFrame:
+        """The readings of the last two hours."""
+        return _generation_cache.get("now", readable(self.name, lambda: self._mix(self._http.get(FUEL_URL).text)))
+
+    def _year(self, days: int) -> pd.DataFrame:
+        """The end of the file of a year. It has 18 MB, so only that is asked for, and the first line for the titles."""
+        part = lambda span: self._http.get(YEAR_URL, headers={"Range": f"bytes={span}"}).text
+        titles, lines = part("0-999").split("\n")[0], part(f"-{days * 288 * 200}").split("\n", 1)[1]
+        return self._mix(f"{titles}\n{lines}")
+
+    def _mix(self, file: str) -> pd.DataFrame:
+        df = pd.read_csv(io.StringIO(file))
         # "SPP" is the original region, the one EIA's demand figures are for. The new West is "SWPW".
         df = df[df["BAA"] == "SPP"] if "BAA" in df else df
-        if df.empty or "GMT MKT Interval" not in df:
-            raise SourceError("SPP", "sent no generation data")
-        df = df.dropna(subset=[c for c in FUELS if c in df])  # the last line can be half filled
-        row = df.loc[pd.to_datetime(df["GMT MKT Interval"], utc=True).idxmax()]
-        when = pd.to_datetime(row["GMT MKT Interval"], utc=True).tz_localize(None)
-        return fuels.reading(
-            "spp",
-            when,
-            [(FUELS.get(c, "OTH"), row[c]) for c in df.columns if c not in ("GMT MKT Interval", "BAA", "Load")],
-            "SPP, 5-min",
-            demand=row.get("Load"),
-        )
+        df.index = pd.to_datetime(df["GMT MKT Interval"], utc=True).dt.tz_localize(None)
+        df = df.drop(columns=["GMT MKT Interval", "BAA"], errors="ignore").rename(columns={"Load": "demand_mw"})
+        # The long file has two columns for each fuel, "Coal Market" and "Coal Self"
+        return by_code(df, {name + part: code for name, code in FUELS.items() for part in ("", " Market", " Self")})

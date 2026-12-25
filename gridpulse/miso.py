@@ -14,6 +14,7 @@ import pandas as pd
 from . import day_ahead, fuels, prices
 from ._cache import Cache
 from ._http import Source, SourceError, readable
+from ._readings import by_code
 from ._together import optional
 
 BASE = "https://public-api.misoenergy.org/api"
@@ -90,13 +91,11 @@ class MISOClient(Source):
     def _generation(self) -> pd.DataFrame:
         data = self._http.get(f"{BASE}/FuelMix").json()
         rows = (data.get("Fuel") or {}).get("Type") or []
-        # "Imports" is power made elsewhere
-        megawatts = [(FUELS.get(r["CATEGORY"], "OTH"), r["ACT"]) for r in rows if r["CATEGORY"] != "Imports"]
-        if not megawatts:
-            raise SourceError("MISO", "sent no generation data")
-        when, imports = _utc(data["RefId"]), next((r["ACT"] for r in rows if r["CATEGORY"] == "Imports"), None)
+        when = _utc(data["RefId"])
+        now = pd.DataFrame({row["CATEGORY"]: row["ACT"] for row in rows}, index=[when])
+        now = by_code(now.rename(columns={"Imports": "net_imports_mw"}), FUELS)
         demand = optional(readable(self.name, lambda: self._demand_at(when)))
-        return fuels.reading("miso", when, megawatts, "MISO, 5-min", demand=demand, net_imports=imports)
+        return fuels.tabulate(now.assign(demand_mw=demand), "miso", self.name, "5-min")
 
     def _demand_at(self, when: pd.Timestamp) -> str | None:
         """Demand in the same five minutes. It can come out a little later than the generation."""

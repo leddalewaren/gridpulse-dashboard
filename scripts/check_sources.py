@@ -12,6 +12,7 @@ import datetime as dt
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 from pathlib import Path
 
 import pandas as pd
@@ -43,11 +44,12 @@ def main() -> int:
     }
     since, california = utc_now() - dt.timedelta(hours=6), gp.operators["caiso"]
     checks["CAISO: demand"] = lambda: california.demand(since, utc_now()).rename_axis("datetime").reset_index()
-    checks["CAISO: generation by hour"] = lambda: california.generation_history(since, utc_now())
     for key, client in gp.operators.items():
         for kind in ("prices", "generation"):
             if hasattr(client, kind):
                 checks[f"{REGIONS[key].label}: {kind}"] = getattr(client, kind)
+        if hasattr(client, "generation_history"):
+            checks[f"{REGIONS[key].label}: generation by hour"] = partial(client.generation_history, since, utc_now())
     for key in COME_OUT:  # whole days, so there is no newest reading
         checks[f"{REGIONS[key].label}: day-ahead prices"] = lambda key=key: gp.day_ahead(key).drop(columns="datetime")
 

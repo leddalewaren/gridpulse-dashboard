@@ -14,6 +14,7 @@ from gridpulse._cache import Cache
 from gridpulse._http import USER_AGENT, RetryClient, SourceError
 from gridpulse._time import age_text, clock, iso_z, to_utc
 from gridpulse._together import INNER, SECONDS, optional, together
+from gridpulse.client import NeedsKey
 from gridpulse.regions import CITIES, EVERYWHERE, MAIN, MARKETS, REGIONS, BadQuestion, demand_level, region_key
 from gridpulse.states import STATE_NAMES
 
@@ -296,7 +297,8 @@ def test_a_region_that_makes_nothing_is_left_out():
 def test_regions_without_generation_at_eia_do_not_spoil_the_others():
     class Feed:
         def generation(self):
-            return fuels.reading("caiso", pd.Timestamp("2026-12-25 01:50"), [("SUN", 100.0), ("NG", 300.0)], "CAISO")
+            now = pd.DataFrame({"SUN": 100.0, "NG": 300.0}, index=[pd.Timestamp("2026-12-25 01:50")])
+            return fuels.tabulate(now, "caiso", "CAISO", "5-min")
 
         def fuel_mix(self, iso, hours):
             return pd.DataFrame(columns=fuels.COLUMNS)
@@ -311,7 +313,7 @@ def test_regions_without_generation_at_eia_do_not_spoil_the_others():
 
 
 class Source:
-    """Plays California's operator and EIA. It has the last `hours` hours, and notes what it is asked for."""
+    """Plays an operator or EIA. It has the last `hours` hours, and notes what it is asked for."""
 
     def __init__(self, source, *regions, hours=80, trouble=None):
         self.source, self.regions, self.hours, self.trouble, self.asked = source, regions, hours, trouble, []
@@ -350,6 +352,37 @@ def test_californias_hours_are_its_operators_and_eia_stands_in(clock_at):
     before = len(own.asked)
     gp.fuel_mix("caiso", start="2020-01-01T00")  # it has a file for each day, so nobody asks it for years
     assert len(own.asked) == before
+
+
+def test_yesterday_and_today_are_worth_more_than_two_older_days_but_not_than_a_week(clock_at):
+    """Texas has a file that begins with yesterday. EIA has all the hours before that, and ends about a day ago."""
+    clock_at("2026-12-25 07:20")  # 1:20 AM in Texas
+    gp = GridPulse(eia_api_key="k")
+    gp.operators, gp._eia = {"ercot": Source("ERCOT", "ercot", hours=25)}, Source("EIA", "ercot")
+    whose = lambda **asked: set(gp.fuel_mix("ercot", **asked)["source"])
+    assert whose(hours=48) == {"ERCOT"} and whose(hours=168) == {"EIA"}
+    assert whose(start="2026-12-24T07") == {"ERCOT"} and whose(start="2026-12-20T07") == {"EIA"}
+
+
+def test_one_silent_operator_costs_only_its_own_hours(clock_at, monkeypatch):
+    clock_at("2026-12-25 05:28")
+    gp = GridPulse(eia_api_key="k")
+    silent = Source("BPA", "bpa")
+    silent.generation_history = lambda first, last: threading.Event().wait(2)
+    gp.operators = {"bpa": silent, "nyiso": Source("NYISO", "nyiso")}
+    gp._eia = Source("EIA", "bpa", "nyiso", "pjm")
+    monkeypatch.setattr("gridpulse.client.together", lambda jobs, seconds: together(jobs, seconds / 50))
+    whose = gp.fuel_mix("all", hours=3).groupby("iso")["source"].unique().str.join("").to_dict()
+    assert whose == {"bpa": "EIA", "nyiso": "NYISO", "pjm": "EIA"}
+
+
+def test_new_england_wants_an_account_for_its_prices_only():
+    gp = GridPulse(eia_api_key="k")
+    assert hasattr(gp.operators["isone"], "generation") and "isone" not in repr(gp)
+    with pytest.raises(NeedsKey, match="Make a free account"):
+        gp.lmp("isone")
+    gp = GridPulse(eia_api_key="k", isone_username="a-name", isone_password="a-word")
+    assert gp.missing_key("isone") is None and "isone" in repr(gp)
 
 
 # ── Slow sources ─────────────────────────────────────────────────────────────
@@ -417,12 +450,12 @@ class Auctions:
 def test_the_prices_of_today_and_tomorrow_come_together_and_fail_apart(clock_at, caplog):
     clock_at("2026-12-25 19:00")
     trouble, gp = SourceError("MISO", "answered with error 503"), GridPulse(eia_api_key="k")
-    gp.new_england = Auctions("isone", 25.0, 26.0)  # its file is public, so no account is needed
     gp.operators = {
         "caiso": Auctions("caiso"),
         "ercot": Auctions("ercot", trouble, None),
         "miso": Auctions("miso", 30.0, trouble),
         "nyiso": Auctions("nyiso", None, None),
+        "isone": Auctions("isone", 25.0, 26.0),
         "spp": Auctions("spp", 10.0, 11.0),
     }
     df = gp.day_ahead("isone")

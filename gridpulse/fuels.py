@@ -10,6 +10,8 @@ from dataclasses import dataclass
 
 import pandas as pd
 
+from ._http import SourceError
+
 
 @dataclass(frozen=True)
 class Fuel:
@@ -37,7 +39,7 @@ FUELS: dict[str, Fuel] = {
     "OTH": Fuel("Other", "other", 960),
     "UNK": Fuel("Other", "other", 960),
     # Names that only the operators' own feeds use, because they publish these fuels together or apart
-    "REN": Fuel("Other Renewables", "renewable"),  # New York: solar farms, landfill gas, wood, waste
+    "REN": Fuel("Other Renewables", "renewable"),  # New York: landfill gas, wood, waste
     "VER": Fuel("Wind + Solar", "renewable"),  # Bonneville
     "FOS": Fuel("Fossil + Biomass", "fossil", 960),  # Bonneville, mostly gas
     "SHY": Fuel("Small Hydro", "renewable"),  # California, where only small plants count toward the state's target
@@ -68,19 +70,15 @@ def table(rows: pd.DataFrame, source: str) -> pd.DataFrame:
     return out.reindex(columns=COLUMNS)
 
 
-def reading(iso: str, when, megawatts, source: str, demand=None, net_load=None, net_imports=None) -> pd.DataFrame:
-    """One moment of one region as a generation table. `megawatts` is a list of (fuel code, MW).
-
-    A code may come more than once, such as biomass and biogas, and is then added up. Missing values are
-    left out.
-    """
-    rows = pd.DataFrame(list(megawatts), columns=["fuel_code", "mwh"])
-    rows["mwh"] = pd.to_numeric(rows["mwh"], errors="coerce")
-    rows = rows.dropna().groupby("fuel_code", as_index=False)["mwh"].sum()
-    rows = rows.assign(datetime=pd.Timestamp(when), iso=iso)
-    rows = rows.assign(demand_mw=demand, net_load_mw=net_load, net_imports_mw=net_imports)
-    rows[BESIDE] = rows[BESIDE].apply(pd.to_numeric, errors="coerce")
-    return table(rows, source)
+def tabulate(readings: pd.DataFrame, iso: str, name: str, kind: str) -> pd.DataFrame:
+    """The readings or hours of an operator, see _readings.py, as a generation table. `kind` is "5-min", for example."""
+    readings = readings.rename_axis(index="datetime", columns=None)
+    beside = readings.reindex(columns=BESIDE).apply(pd.to_numeric, errors="coerce")
+    made = readings.drop(columns=BESIDE, errors="ignore")
+    rows = made.melt(ignore_index=False, var_name="fuel_code", value_name="mwh").dropna()
+    if rows.empty:
+        raise SourceError(name, "sent no generation data")
+    return table(rows.join(beside).reset_index().assign(iso=iso), f"{name}, {kind}")
 
 
 def newest(df: pd.DataFrame) -> pd.DataFrame:

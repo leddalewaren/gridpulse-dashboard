@@ -274,7 +274,7 @@ def create_app(
 
     @app.get("/api/generation")
     def generation(iso: str, hours: int = 48):
-        """What runs now, by fuel, and the hours before. Outside of California they end about a day ago."""
+        """What runs now, by fuel, and the hours before. If those are from EIA, they end about a day ago."""
         key = region_key(iso)
         if key in ("all", "us48"):
             raise BadQuestion(f"Choose one region: {', '.join(REGIONS)}")
