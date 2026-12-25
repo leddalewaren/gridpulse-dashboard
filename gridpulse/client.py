@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 from functools import partial
 
@@ -11,10 +12,11 @@ from dotenv import load_dotenv
 from . import fuels, intelligence, prices
 from ._cache import Cache
 from ._http import SourceError
+from ._time import utc_now
 from ._together import INNER, together
 from .bpa import BPAClient
 from .caiso import CAISOClient
-from .eia import EIAClient
+from .eia import MAX_HOURS, EIAClient
 from .ercot import ERCOTClient
 from .forecasting import ForecastEngine
 from .isone import ISONEClient
@@ -32,6 +34,7 @@ from .states import STATE_PRICES
 load_dotenv()  # reads .env in this folder or one above. Never replaces what the shell already set
 
 _generation_cache = Cache(ttl=240)
+log = logging.getLogger("gridpulse")
 
 
 class NeedsKey(RuntimeError):
@@ -127,8 +130,35 @@ class GridPulse:
     def fuel_mix(
         self, iso: str = "all", start: str | None = None, end: str | None = None, hours: int = 48
     ) -> pd.DataFrame:
-        """Hourly generation by fuel from EIA, about a day behind. For right now, use `generation_now`."""
-        return self._eia.fuel_mix(iso=iso, start=start, end=end, hours=hours)
+        """
+        Hourly generation by fuel, newest first. Each time is the end of its hour. For right now, use `generation_now`.
+
+        California's is from its own operator and an hour or so behind. The others are from EIA, about a day behind, and
+        so is California's if its operator doesn't answer. `source` says which it is.
+        """
+        key = region_key(iso)
+        own = self._from_california(start, end, hours) if key in ("all", "caiso") else pd.DataFrame()
+        if key == "caiso" and len(own):
+            return own
+        df = self._eia.fuel_mix(iso=key, start=start, end=end, hours=hours)
+        if own.empty:
+            return df
+        df = pd.concat([own, df[df["iso"] != "caiso"]])
+        return df.sort_values(["datetime", "iso", "fuel"], ascending=[False, True, True]).reset_index(drop=True)
+
+    def _from_california(self, start: str | None, end: str | None, hours: int) -> pd.DataFrame:
+        """The same table from its operator, and an empty one if it doesn't answer in time."""
+        last, hours = pd.Timestamp(end or utc_now()), max(1, min(int(hours), MAX_HOURS))
+        first = pd.Timestamp(start) if start else last - pd.Timedelta(hours=hours + 2)
+        if (days := (last - first).days) > MAX_HOURS / 24 + 1:
+            return pd.DataFrame()  # there is a file for every day, and that would be too many
+        job = lambda: self.operators["caiso"].generation_history(first, last)
+        found, failed = together({"it": job}, 5 + days / 2)
+        if failed:
+            log.warning("California's generation is from EIA: %s", failed["it"])
+            return pd.DataFrame()
+        df = found["it"].sort_values(["datetime", "fuel"], ascending=[False, True]).reset_index(drop=True)
+        return df if start else df[df["datetime"] > df["datetime"].max() - pd.Timedelta(hours=hours)]
 
     def generation_now(self, iso: str = "all") -> pd.DataFrame:
         """
@@ -163,7 +193,7 @@ class GridPulse:
         """
         Renewable and carbon-free share of what is running now, highest renewable share first.
         Columns: iso, datetime, total_mwh, renewable_mwh, renewable_pct, nuclear_mwh, carbon_free_mwh,
-        carbon_free_pct, co2_lbs_mwh, top_fuel, source
+        carbon_free_pct, co2_lbs_mwh, top_fuel, source, demand_mw, net_load_mw, net_imports_mw
         """
         return fuels.shares(self.generation_now(iso))
 

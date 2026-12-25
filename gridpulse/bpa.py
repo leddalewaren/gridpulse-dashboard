@@ -48,4 +48,5 @@ class BPAClient(Source):
     def generation(self) -> pd.DataFrame:
         now = self.latest()
         megawatts = readable(self.name, lambda: [(code, now[c]) for c, code in FUELS.items()])()
-        return fuels.reading("bpa", now["datetime"], megawatts, "BPA, 5-min")
+        imports = -now.get("Interchange", float("nan"))
+        return fuels.reading("bpa", now["datetime"], megawatts, "BPA, 5-min", demand=now["Load"], net_imports=imports)

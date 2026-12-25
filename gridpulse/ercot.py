@@ -10,6 +10,7 @@ import pandas as pd
 from . import fuels, prices
 from ._cache import Cache
 from ._http import Source, SourceError, readable
+from ._together import optional
 
 BASE = "https://www.ercot.com/api/1/services/read/dashboards"
 
@@ -77,4 +78,9 @@ class ERCOTClient(Source):
         when = max(times)
         parts = ("Power Storage Charging", "Power Storage Discharging")
         megawatts = [(FUELS.get(fuel, "OTH"), now.get("gen")) for fuel, now in times[when].items() if fuel not in parts]
-        return fuels.reading("ercot", when, megawatts, "ERCOT, 5-min")
+        demand = optional(readable(self.name, lambda: self._demand_at(when)))
+        return fuels.reading("ercot", when, megawatts, "ERCOT, 5-min", demand=demand)
+
+    def _demand_at(self, when: pd.Timestamp) -> float | None:
+        rows = self._http.get(f"{BASE}/supply-demand.json").json()["data"]  # today, with a forecast for the rest of it
+        return next((row["demand"] for row in rows if _utc(row["timestamp"]) == when and not row["forecast"]), None)

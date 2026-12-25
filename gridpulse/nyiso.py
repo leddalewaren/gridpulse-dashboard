@@ -65,7 +65,7 @@ class NYISOClient(Source):
                 "lmp": df["lmp"],
                 "loss": df["loss"],
                 # New York writes congestion with the opposite sign: minus means it makes power dearer
-                "congestion": -df["congestion"],
+                "congestion": 0 - df["congestion"],  # and not just a minus, which turns 0 into -0
                 "energy": df["lmp"] - df["loss"] + df["congestion"],
             }
         )

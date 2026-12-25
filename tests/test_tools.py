@@ -5,7 +5,7 @@ import json
 import pandas as pd
 import pytest
 
-from gridpulse import prices, tools
+from gridpulse import fuels, prices, tools
 from gridpulse._http import SourceError
 from gridpulse.nws import EVENTS
 from tests.grid import NOW, Grid, demand_rows, generation
@@ -15,6 +15,12 @@ from tests.grid import NOW, Grid, demand_rows, generation
 def use(clock_at):
     clock_at(NOW)
     return lambda name, gp=None, **inputs: json.loads(tools.run(name, inputs, gp or Grid()))
+
+
+def by_hour(result):
+    """The hourly table of the fuel mix as one dict for each hour."""
+    table = result["hourly_history"]
+    return [dict(zip(table["columns"], row, strict=True)) for row in table["rows"]]
 
 
 # ── Real mistakes ────────────────────────────────────────────────────────────
@@ -203,13 +209,70 @@ def test_a_region_says_what_it_covers_and_what_its_record_is(use):
 
 def test_batteries_are_apart_and_shares_are_worked_out(use):
     caiso = use("get_fuel_mix", iso="caiso")["regions"][0]
-    assert caiso["batteries_and_pumped_storage_mw"] == 6698 and caiso["total_generation_mw"] == 16651
+    assert caiso["storage_mw"] == {"Battery": 6698} and caiso["total_generation_mw"] == 16651
     assert "Battery" not in [f["fuel"] for f in caiso["by_fuel"]] and caiso["renewable_percent"] == 36.0
 
 
-def test_history_says_where_it_ends(use):
+def test_storage_has_its_own_name_and_is_not_there_where_nobody_reports_it(use, monkeypatch):
+    """California's and Texas's was called "batteries and pumped storage", and the agent said it couldn't tell which."""
+    mixed = generation("isone", "2026-12-24 04:00", "EIA hourly", NG=5000, BAT=8, PS=-684)
+    none = generation("bpa", "2026-12-25 02:00", "BPA, 5-min", WAT=5000)
+    monkeypatch.setattr(Grid, "generation_now", lambda self, iso="all": pd.concat([mixed, none]))
+    by_region = {r["region"]: r for r in use("get_fuel_mix", iso="all")["regions"]}
+    assert by_region["ISO-NE"]["storage_mw"] == {"Battery": 8, "Pumped Storage": -684}
+    assert "storage_mw" not in by_region["BPA"]
+
+
+def test_demand_net_load_and_imports_are_there_only_where_the_source_has_them(use):
+    """The agent subtracted wind at 2:30 from the demand of 1 to 2 AM, and was 700 MW off. Imports were 600 off."""
+    regions = {r["region"]: r for r in use("get_fuel_mix", iso="all")["regions"]}
+    assert [regions["CAISO"][x] for x in ("demand_mw", "net_load_mw", "net_imports_mw")] == [26528, 22238, 2158]
+    assert not {"demand_mw", "net_load_mw", "net_imports_mw"} & set(regions["PJM"])
+
+
+def test_history_says_where_it_ends_and_whose_it_is(use, monkeypatch):
+    r = use("get_fuel_mix", iso="pjm", hours=6)  # up to 2 AM today
+    assert by_hour(r)[0]["Solar"] == 0
+    assert r["history_notes"].endswith("Source: EIA hourly. The newest hour is 19.1 hours old.")
+    # In California that was still yesterday. And if its operator doesn't answer, EIA's numbers there are lower
+    notes = use("get_fuel_mix", iso="caiso", hours=6)["history_notes"]
+    assert "19.1 hours old, so today is not in it. CAISO did not answer" in notes
+    own = generation("caiso", "2026-12-25 01:00", "CAISO, hourly averages", (26473, 22201, 2199), SUN=-66, NG=8324)
+    monkeypatch.setattr(Grid, "fuel_mix", lambda self, iso, hours: own)
     r = use("get_fuel_mix", iso="caiso", hours=6)
-    assert r["hourly_history_mw"][0]["Solar"] == 0 and "19.1 hours old" in r["history_notes"]
+    assert r["history_notes"].endswith("Source: CAISO, hourly averages. The newest hour is 68 minutes old.")
+    assert by_hour(r)[0] == {
+        "hour_ending": "5:00 PM PST on Dec 24",
+        "demand_mw": 26473,
+        "net_load_mw": 22201,
+        "net_imports_mw": 2199,
+        "renewable_percent": 0,
+        "Natural Gas": 8324,
+        "Solar": 0,
+    }
+
+
+@pytest.mark.parametrize("missing", [SourceError("EIA", "did not answer in time"), None])
+def test_the_reading_of_now_stays_when_the_history_is_missing(use, missing):
+    class Forgetful(Grid):
+        def fuel_mix(self, iso, hours):
+            if missing:
+                raise missing
+            return pd.DataFrame(columns=fuels.COLUMNS)
+
+    r = use("get_fuel_mix", Forgetful(), iso="caiso", hours=24)
+    assert r["regions"][0]["total_generation_mw"] == 16651 and "hourly_history" not in r
+    assert r["history_notes"].startswith("The hourly history is missing")
+
+
+def test_the_energy_of_a_whole_day_is_added_up(use, monkeypatch):
+    """Asked for the solar energy of a day, the agent gave ten numbers and no sum."""
+    ends = pd.date_range("2026-12-23 07:00", "2026-12-24 12:00", freq="h")  # 11 PM on Dec 22 to 4 AM on Dec 24
+    past = pd.concat([generation("caiso", t, "CAISO, hourly averages", SUN=500, NG=9000, BAT=-50) for t in ends])
+    monkeypatch.setattr(Grid, "fuel_mix", lambda self, iso, hours: past)
+    assert use("get_fuel_mix", iso="caiso", hours=48)["daily_gwh"] == [
+        {"day": "Wed Dec 23", "hours": 24, "Natural Gas": 216.0, "Solar": 12.0}
+    ]
 
 
 def test_the_renewable_share_of_an_earlier_hour_is_worked_out_too(use, monkeypatch):
@@ -218,7 +281,7 @@ def test_the_renewable_share_of_an_earlier_hour_is_worked_out_too(use, monkeypat
         "caiso", "2026-12-23 21:00", "EIA hourly", SUN=16182, WND=1773, WAT=731, NG=5256, NUC=2231, BAT=-900
     )
     monkeypatch.setattr(Grid, "fuel_mix", lambda self, iso, hours: hour)
-    row = use("get_fuel_mix", iso="caiso", hours=6)["hourly_history_mw"][0]
+    row = by_hour(use("get_fuel_mix", iso="caiso", hours=6))[0]
     assert row["renewable_percent"] == round(100 * (16182 + 1773 + 731) / (16182 + 1773 + 731 + 5256 + 2231), 1) == 71.4
 
 
@@ -226,6 +289,19 @@ def test_prices_come_with_average_spread_and_kind(use):
     m = use("get_lmp", iso="nyiso")["markets"][0]
     assert (m["average_price"], m["spread"], m["kind"], m["age"]) == (24.07, 8.15, "real-time, 5-min", "8 minutes old")
     assert m["zones"][0] == {"zone": "New York City", "price": 28.15, "congestion": -1.0}
+
+
+def test_a_price_comes_with_the_parts_its_market_publishes(use, monkeypatch):
+    """The agent said that New York publishes no losses, and that nobody can tell what part of a Texan spread is
+    congestion."""
+    parts = {"energy": 5.9, "congestion": 11.28, "loss": 0.52}
+    row = {"datetime": pd.Timestamp("2026-12-25 02:00"), "zone": "New York City", "lmp": 17.7}
+    monkeypatch.setattr(Grid, "lmp", lambda self, iso: prices.table([{**row, **parts}], iso, "real-time, 5-min"))
+    (market,) = use("get_lmp", iso="nyiso")["markets"]
+    assert market["zones"] == [{"zone": "New York City", "price": 17.7, **parts}] and "zones_note" not in market
+    monkeypatch.setattr(Grid, "lmp", lambda self, iso: prices.table([row], iso, "real-time, 15-min"))
+    (market,) = use("get_lmp", iso="ercot")["markets"]
+    assert market["zones"] == [{"zone": "New York City", "price": 17.7}] and "is congestion" in market["zones_note"]
 
 
 def test_comparing_markets_names_the_ones_that_are_missing(use):
@@ -315,7 +391,7 @@ def test_a_solar_farm_at_night_makes_nothing(use):
     result = use("get_fuel_mix", iso="caiso", hours=3)
     fuels = {row["fuel"]: row["mw"] for row in result["regions"][0]["by_fuel"]}
     assert fuels["Solar"] == 0 and fuels["Natural Gas"] == 8427
-    assert result["hourly_history_mw"][0]["Solar"] == 0
+    assert by_hour(result)[0]["Solar"] == 0
 
 
 def test_a_city_has_its_own_clock(use, monkeypatch):
@@ -452,6 +528,7 @@ def test_a_ranking_keeps_old_readings_apart(use):
     }
     assert result["highest"]["region"] == "CAISO"
     assert use("get_renewable_summary", iso="pjm")["highest"]["region"] == "PJM"  # better an old one than none
+    assert "not measured" in result["notes"]  # the CO2. Someone in carbon accounting took it for a measurement
 
 
 def test_missing_numbers_become_null_and_the_text_is_valid_json(use):

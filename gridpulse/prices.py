@@ -15,6 +15,16 @@ COLUMNS = ["datetime", "iso", "zone", "lmp", "energy", "congestion", "loss", "ma
 # Great Plains, and SPP's demand and generation leave it out. So it doesn't belong in SPP's average or spread.
 SPP_WEST = "West Hub (Rockies)"
 
+# What to know before comparing the places of a market, or the parts of its prices
+NOTES = {
+    "spp": f"{SPP_WEST} is a market of its own and is not in the average or the spread.",
+    "caiso": "What the price holds beyond its three parts is the cost of California's carbon market.",
+    # ERCOT's rules say so in the Nodal Protocols, Section 22, Attachment P: energy (system lambda) minus shift factor
+    # times shadow price for every full power line. Losses are shared out by average, outside the price
+    "ercot": "ERCOT's prices are made of energy and congestion, without a part for losses. The source gives only the "
+    "sum, but a difference between two hubs in the same interval is congestion.",
+}
+
 
 def comparable(zones: pd.DataFrame) -> pd.DataFrame:
     """The zones that can be averaged and compared, because they are in one market."""

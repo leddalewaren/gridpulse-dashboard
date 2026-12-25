@@ -6,7 +6,7 @@ import { h, s, number, missing, HOUR, DAY, hourNumber, hourOnly, weekday, dayAnd
 // One color per fuel. This order is also the stacking order: neighbors stay easy to tell apart for
 // color-blind readers, even where a region lacks one of the fuels.
 export const FUELS = [
-  { name: "Hydro", color: "#338ced", codes: ["WAT"] },
+  { name: "Hydro", color: "#338ced", codes: ["WAT", "LHY", "SHY"] },
   { name: "Other", color: "#7d8590", codes: ["OIL", "BIO", "GEO", "OTH", "UNK", "REN"] },
   { name: "Gas", color: "#e76624", codes: ["NG", "FOS"] },
   { name: "Wind", color: "#00a888", codes: ["WND", "WNB", "VER"] },

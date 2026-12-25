@@ -13,7 +13,7 @@ from gridpulse import GridPulse, fuels, prices
 from gridpulse._cache import Cache
 from gridpulse._http import USER_AGENT, RetryClient, SourceError
 from gridpulse._time import age_text, clock, iso_z, to_utc
-from gridpulse._together import INNER, SECONDS, together
+from gridpulse._together import INNER, SECONDS, optional, together
 from gridpulse.regions import CITIES, EVERYWHERE, MAIN, MARKETS, REGIONS, demand_level, region_key
 from gridpulse.states import STATE_NAMES
 
@@ -310,7 +310,54 @@ def test_regions_without_generation_at_eia_do_not_spoil_the_others():
     assert gp.generation_now("caiso")["mwh"].sum() == 400  # read from the same copy, not asked for again
 
 
+class Source:
+    """Plays California's operator and EIA. It has the last `hours` hours, and notes what it is asked for."""
+
+    def __init__(self, source, *regions, hours=80, trouble=None):
+        self.source, self.regions, self.hours, self.trouble, self.asked = source, regions, hours, trouble, []
+
+    def generation_history(self, first, last):
+        self.asked.append((first, last))
+        if self.trouble:
+            raise self.trouble
+        ends = pd.date_range(end=pd.Timestamp(last).floor("h"), periods=self.hours, freq="h")
+        rows = [{"datetime": t, "iso": iso, "fuel_code": "NG", "mwh": 1.0} for t in ends for iso in self.regions]
+        return fuels.table(pd.DataFrame(rows), self.source).query("@first <= datetime <= @last")
+
+    def fuel_mix(self, iso, start=None, end=None, hours=48):
+        df = self.generation_history(pd.Timestamp("2026-12-24 07:00") - pd.Timedelta(hours=hours), "2026-12-24 07:00")
+        return df if iso == "all" else df[df["iso"] == iso]
+
+    def close(self):
+        pass
+
+
+def test_californias_hours_are_its_operators_and_eia_stands_in(clock_at):
+    clock_at("2026-12-25 05:28")
+    gp = GridPulse(eia_api_key="k")
+    own, eia = Source("CAISO", "caiso"), Source("EIA", "caiso", "pjm")
+    gp.operators, gp._eia = {"caiso": own}, eia
+    df = gp.fuel_mix("caiso", hours=3)
+    assert set(df["source"]) == {"CAISO"} and not eia.asked
+    assert df["datetime"].tolist() == [pd.Timestamp(f"2026-12-25 0{hour}:00") for hour in (5, 4, 3)]
+    everywhere = gp.fuel_mix("all", hours=3)
+    assert everywhere.groupby("iso")["source"].unique().str.join("").to_dict() == {"caiso": "CAISO", "pjm": "EIA"}
+    assert everywhere["datetime"].is_monotonic_decreasing
+    assert set(gp.fuel_mix("pjm")["source"]) == {"EIA"} and len(own.asked) == 2
+
+    own.trouble = SourceError("CAISO", "answered with error 503")
+    assert set(gp.fuel_mix("caiso")["source"]) == set(gp.fuel_mix("all")["source"]) == {"EIA"}
+    before = len(own.asked)
+    gp.fuel_mix("caiso", start="2020-01-01T00")  # it has a file for each day, so nobody asks it for years
+    assert len(own.asked) == before
+
+
 # ── Slow sources ─────────────────────────────────────────────────────────────
+
+
+def test_nobody_waits_long_for_an_extra():
+    assert optional(lambda: 5) == 5
+    assert optional(lambda: threading.Event().wait(0.2), seconds=0.01) is None
 
 
 def test_a_silent_source_is_given_up_after_a_while(web, monkeypatch):

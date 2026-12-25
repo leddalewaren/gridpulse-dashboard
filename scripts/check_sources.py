@@ -30,7 +30,7 @@ def main() -> int:
     gp = GridPulse()
     checks = {
         "EIA: demand": lambda: gp.load(hours=6).query("type == 'Demand'"),
-        "EIA: generation": lambda: gp.fuel_mix(hours=2),
+        "EIA: generation": lambda: gp.fuel_mix(hours=2).query("source == 'EIA hourly'"),
         "EIA: gas price": gp.market.henry_hub,
         "EIA: gas storage": gp.market.gas_storage,
         "EIA: retail prices": gp.retail_prices,
@@ -40,8 +40,9 @@ def main() -> int:
         "Weather Service: warnings": gp.alerts_by_state,
         "NOAA: degree days": gp.sites.degree_days,
     }
-    lately = lambda: gp.operators["caiso"].demand(utc_now() - dt.timedelta(hours=6), utc_now())
-    checks["CAISO: demand"] = lambda: lately().rename("mw").rename_axis("datetime").reset_index()
+    since, california = utc_now() - dt.timedelta(hours=6), gp.operators["caiso"]
+    checks["CAISO: demand"] = lambda: california.demand(since, utc_now()).rename_axis("datetime").reset_index()
+    checks["CAISO: generation by hour"] = lambda: california.generation_history(since, utc_now())
     for key, client in gp.operators.items():
         for kind in ("prices", "generation"):
             if hasattr(client, kind):

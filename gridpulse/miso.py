@@ -10,6 +10,7 @@ import pandas as pd
 from . import fuels, prices
 from ._cache import Cache
 from ._http import Source, SourceError, readable
+from ._together import optional
 
 BASE = "https://public-api.misoenergy.org/api"
 
@@ -73,4 +74,12 @@ class MISOClient(Source):
         megawatts = [(FUELS.get(r["CATEGORY"], "OTH"), r["ACT"]) for r in rows if r["CATEGORY"] != "Imports"]
         if not megawatts:
             raise SourceError("MISO", "sent no generation data")
-        return fuels.reading("miso", _utc(data["RefId"]), megawatts, "MISO, 5-min")
+        when, imports = _utc(data["RefId"]), next((r["ACT"] for r in rows if r["CATEGORY"] == "Imports"), None)
+        demand = optional(readable(self.name, lambda: self._demand_at(when)))
+        return fuels.reading("miso", when, megawatts, "MISO, 5-min", demand=demand, net_imports=imports)
+
+    def _demand_at(self, when: pd.Timestamp) -> str | None:
+        """Demand in the same five minutes. It can come out a little later than the generation."""
+        today = self._http.get(f"{BASE}/RealTimeTotalLoad").json()["LoadInfo"]
+        day, loads = today["RefId"].split(" - ")[0], [row["Load"] for row in today["FiveMinTotalLoad"]]
+        return next((load["Value"] for load in loads if _utc(f"{day} - Interval {load['Time']} EST") == when), None)

@@ -23,9 +23,11 @@ def demand_rows(iso, mw, forecast, hours=30, ahead=5):
     return rows
 
 
-def generation(iso, when, source, **mwh):
+def generation(iso, when, source, beside=(None, None, None), **mwh):
+    """`beside` is demand, net load and net imports at the same time."""
     rows = [{"datetime": T(when), "iso": iso, "fuel_code": k, "mwh": float(v)} for k, v in mwh.items()]
-    return fuels.table(pd.DataFrame(rows), source)
+    moment = {name: float("nan") if mw is None else mw for name, mw in zip(fuels.BESIDE, beside, strict=True)}
+    return fuels.table(pd.DataFrame(rows).assign(**moment), source)
 
 
 class Grid:
@@ -82,10 +84,11 @@ class Grid:
     # ── Generation and prices ─────────────────────────────────────────────
 
     def generation_now(self, iso="all"):
-        caiso = {"SUN": -66, "WND": 4370, "NG": 8427, "NUC": 2228, "WAT": 1626, "BAT": 6698}
+        caiso = {"SUN": -66, "WND": 4370, "NG": 8427, "NUC": 2228, "LHY": 1626, "BAT": 6698}
+        beside = (26528, 22238, 2158)
         df = pd.concat(
             [
-                generation("caiso", "2026-12-25 01:50", "CAISO, 5-min", **caiso),
+                generation("caiso", "2026-12-25 01:50", "CAISO, 5-min", beside, **caiso),
                 generation("pjm", "2026-12-24 04:00", "EIA hourly", NG=40000, NUC=30000, COL=20000, WND=10000),
             ]
         )
