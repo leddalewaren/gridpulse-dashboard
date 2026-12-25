@@ -12,8 +12,9 @@ import pandas as pd
 
 from . import fuels, prices
 from ._cache import Cache
-from ._http import Source, SourceError, readable
-from ._time import to_local, to_utc, utc_now
+from ._http import Source, readable
+from ._readings import averages, by_code, of_days
+from ._time import to_utc, utc_now
 from .regions import REGIONS
 
 PRICES_URL = "https://mis.nyiso.com/public/realtime/realtime_zone_lbmp.csv"
@@ -44,8 +45,11 @@ FUELS = {
     "Hydro": "WAT",
 }
 
+# "Other Renewables" is the same at noon and at night. In the week to December 23, 2026, EIA had up to 569 MW of solar
+# in New York, and the rest of its numbers were nearly these
+LACKS = "without solar farms"
+
 _prices_cache = Cache(ttl=60)
-_generation_cache = Cache(ttl=120)
 
 
 class NYISOClient(Source):
@@ -72,27 +76,21 @@ class NYISOClient(Source):
         return prices.table(out, "nyiso", "real-time, 5-min")
 
     def generation(self) -> pd.DataFrame:
-        return _generation_cache.get("now", readable(self.name, self._generation))
+        # A file runs from 00:05 to the next midnight, and just after midnight the new one isn't there yet
+        now = self._mix(utc_now() - dt.timedelta(hours=2), utc_now()).tail(1)
+        return fuels.tabulate(now, "nyiso", self.name, f"5-min, {LACKS}")
 
-    def _generation(self) -> pd.DataFrame:
-        today = to_local(utc_now(), REGIONS["nyiso"].tz)
-        for day in (today, today - dt.timedelta(days=1)):  # just after midnight, today's file isn't there yet
-            try:
-                df = pd.read_csv(io.BytesIO(self._http.get(FUEL_URL.format(day=f"{day:%Y%m%d}")).content))
-            except SourceError as error:
-                if error.status != 404:
-                    raise
-                continue
-            if not df.empty:
-                break
-        else:
-            raise SourceError("NYISO", "has no generation file for today")
-        # The zone column says EST or EDT, which settles the hour that happens twice in autumn
-        ahead = df["Time Zone"].map({"EST": 5, "EDT": 4})
-        df["when"] = pd.to_datetime(df["Time Stamp"]) + pd.to_timedelta(ahead, unit="h")
-        fuels_at = df.dropna(subset=["Gen MW"]).groupby("when")["Fuel Category"].nunique()
-        last = df[df["when"] == fuels_at[fuels_at == fuels_at.max()].index.max()]  # the last time that is complete
-        megawatts = [
-            (FUELS.get(fuel, "OTH"), mw) for fuel, mw in zip(last["Fuel Category"], last["Gen MW"], strict=True)
-        ]
-        return fuels.reading("nyiso", last["when"].iloc[0], megawatts, "NYISO, 5-min")
+    def generation_history(self, first: dt.datetime, last: dt.datetime) -> pd.DataFrame:
+        """The same as hourly averages between two UTC times. There is a file for each day of the last weeks."""
+        hours = averages(self._mix(first, last))[first:last]
+        return fuels.tabulate(hours, "nyiso", self.name, f"hourly averages, {LACKS}")
+
+    def _mix(self, first: dt.datetime, last: dt.datetime) -> pd.DataFrame:
+        def read(day: dt.date) -> pd.DataFrame:
+            df = pd.read_csv(io.BytesIO(self._http.get(FUEL_URL.format(day=f"{day:%Y%m%d}")).content))
+            # The zone column says EST or EDT, which settles the hour that happens twice in autumn
+            ahead = pd.to_timedelta(df["Time Zone"].map({"EST": 5, "EDT": 4}), unit="h")
+            df["when"] = pd.to_datetime(df["Time Stamp"]) + ahead
+            return by_code(df.pivot_table(index="when", columns="Fuel Category", values="Gen MW"), FUELS)
+
+        return of_days(self.name, "generation", REGIONS["nyiso"].tz, first, last, read)

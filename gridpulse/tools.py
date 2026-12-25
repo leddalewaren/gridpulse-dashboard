@@ -34,6 +34,7 @@ if TYPE_CHECKING:
 log = logging.getLogger("gridpulse.tools")
 
 LIVE = 2  # hours. An older reading doesn't belong in a ranking of now
+_OWN_HOURS = ("caiso", "ercot", "isone", "nyiso", "spp", "bpa")  # their operators publish hourly generation themselves
 HOUR = pd.Timedelta(hours=1)
 FIRST_DAY = dt.date(2019, 1, 1)  # of EIA's hourly demand
 PRICE_PARTS = ("energy", "congestion", "loss", "greenhouse_gas")
@@ -54,9 +55,9 @@ DEFINITIONS = [
             "for the Lower 48 states together: the newest hour, the last N hours with the highest, lowest and average, "
             "every whole day in GWh, the share of the record, how far off the operator's forecast was, and that "
             "forecast for the coming hours. For 'all': the newest hour of 18 regions side by side. Demand is usually "
-            "1 to 3 hours old, and get_fuel_mix has it from the last minutes for caiso, ercot, miso, spp and bpa. With "
-            "'day', every hour of one past day since 2019 instead, to compare with last year for example. With "
-            "'by_year', the total of every year since 2019, to see whether demand grows."
+            "1 to 3 hours old, and get_fuel_mix has it from the last minutes for caiso, ercot, isone, miso, spp and "
+            "bpa. With 'day', every hour of one past day since 2019 instead, to compare with last year for example. "
+            "With 'by_year', the total of every year since 2019, to see whether demand grows."
         ),
         "input_schema": {
             "type": "object",
@@ -151,10 +152,10 @@ DEFINITIONS = [
         "name": "get_fuel_mix",
         "description": (
             "What is generating power right now, in MW by fuel, with each fuel's share, storage listed apart, and "
-            "the renewable and carbon-free share. For caiso, ercot, miso, spp and bpa also demand and net load (demand "
-            "minus wind and solar) at that same minute, and for caiso, miso and bpa net imports. Readings are minutes "
-            "old for caiso, ercot, miso, nyiso, spp and bpa, and about a day old for pjm, isone and the other regions: "
-            "the result says which. Ask for more than one hour to get hourly history as well. To compare regions, use "
+            "the renewable and carbon-free share. For caiso, ercot, isone, miso, spp and bpa also demand and net load "
+            "(demand minus wind and solar) at that same minute, and for caiso, isone, miso and bpa net imports. "
+            "Readings are minutes old for these and nyiso, and about a day old for pjm and the utilities: the result "
+            "says which. For yesterday or this morning, ask for the hours as well. To compare regions, use "
             "get_renewable_summary."
         ),
         "input_schema": {
@@ -167,7 +168,9 @@ DEFINITIONS = [
                 "hours": {
                     "type": "integer",
                     "description": "Hours of history to add (default 0, at most 48), with the energy of complete days. "
-                    "For caiso it ends about an hour ago, for the others about a day ago.",
+                    f"They end with the last full hour for {', '.join(_OWN_HOURS)}, and about a day ago for the "
+                    "others. All of yesterday is in 48. ercot's begin with yesterday, and spp's can lack those since "
+                    "5 AM.",
                 },
             },
             "required": ["iso"],
@@ -195,7 +198,7 @@ DEFINITIONS = [
         "description": (
             "Ranks all regions by renewable share of generation in one call, with the carbon-free share (renewables "
             "plus nuclear), estimated CO2 per MWh and the largest fuel. Regions with a reading from now come first, "
-            "and those with only an old one (PJM, New England and the utilities) are listed apart."
+            "and those with only an old one (PJM and the utilities) are listed apart."
         ),
         "input_schema": {
             "type": "object",
@@ -288,6 +291,13 @@ _COVERS = {
     "spp": "the Great Plains, from North Dakota to Oklahoma",
     "bpa": "a little more than a third of the Northwest's demand, on the federal power agency's own grid. The "
     "utilities of Seattle, Tacoma, Portland and Spokane report on their own and are not in it",
+}
+# How EIA's generation by fuel is unlike the operator's own
+_EIA_HAS = {
+    **dict.fromkeys(_OWN_HOURS, "sorts some fuels differently"),
+    "caiso": "has less solar, wind and batteries there, so don't compare these hours with now",
+    "isone": "counts imports as 3 to 12% more of every fuel there, so don't compare these hours with now",
+    "miso": "lists hydro apart, which is in Other in MISO's reading of now",
 }
 _RECORD = "the highest hour at EIA since July 2015. The operator's own all-time peak can be higher or older"
 
@@ -772,7 +782,8 @@ def _generation(gp: GridPulse, iso="all", hours=None) -> dict:
         "net_load_mw is demand minus wind and solar. California's is its operator's own figure, in daylight 1 to 2 GW "
         "above what the numbers here give. net_imports_mw is negative when more flows out than in. Where one of these "
         "is absent, GridPulse doesn't have it for that region, which doesn't mean zero. This is one reading, not a "
-        "typical, daily or yearly share. Hydro includes pumped storage in PJM and MISO, which don't report it apart.",
+        "typical, daily or yearly share. Hydro includes pumped storage in PJM, MISO and ISO-NE's own feed, which don't "
+        "report it apart. ISO-NE's shows only what batteries give back.",
     }
     if hours > 1 and key != "all":
         try:
@@ -805,12 +816,20 @@ def _past_generation(gp: GridPulse, key: str, hours: int) -> dict:
     made = past.assign(day=[f"{to_local(t, tz):%a %b %d}" for t in middle])[~in_storage]
     days = {day: rows for day, rows in made.groupby("day", sort=False) if rows["datetime"].nunique() >= 23}
 
-    source, newest = past["source"].iloc[-1], age_text(past["datetime"].iloc[-1])
+    source, ends = past["source"].iloc[0], sorted(set(past["datetime"]))
+    newest = age_text(ends[-1])
     if to_local(middle.iloc[-1], tz).date() < to_local(utc_now(), tz).date():
         newest += ", so today is not in it"
     notes = f"In MW, averaged over the hour that ends at the time shown. Source: {source}. The newest hour is {newest}."
-    if key == "caiso" and source.startswith("EIA"):
-        notes += " CAISO did not answer, and EIA has less solar, wind and batteries there. Don't compare it with now."
+    gaps = [(a, b - HOUR) for a, b in zip(ends, ends[1:], strict=False) if b - a > HOUR]
+    if gaps:
+        between = ", ".join(f"{clock(a, tz)} to {clock(b, tz)}" for a, b in gaps)
+        notes += f" The source has nothing for {between}, and the highest or lowest hour may be among these."
+    if source.startswith("EIA") and key in _EIA_HAS:
+        missing = f"{_LABEL[key]}'s own hours are missing, and " if key in _OWN_HOURS else ""
+        notes += f" {missing}EIA {_EIA_HAS[key]}."
+    elif ends[-1] - ends[0] < (hours - 2) * HOUR and not source.startswith("EIA"):
+        notes += f" The oldest is {clock(ends[0], tz)}, because {_LABEL[key]} gives nothing before that."
     return {
         "hourly_history_mw": {"columns": columns, "rows": [[row.get(name) for name in columns] for row in hourly]},
         "daily_gwh": [
@@ -978,7 +997,8 @@ def _renewables(gp: GridPulse, iso="all") -> dict:
         "notes": "The regions are sorted by renewable share. Shares of generation inside the region, without imports. "
         "Renewable means solar, wind, hydro, "
         "geothermal and biomass. Old readings don't belong in a ranking of now: solar is near zero at night. "
-        "Each is one reading, not a typical, daily or yearly share. Hydro includes pumped storage in PJM and MISO. "
+        "Each is one reading, not a typical, daily or yearly share. Hydro includes pumped storage in PJM, MISO and "
+        "ISO-NE's own feed. "
         "co2_lbs_per_mwh is estimated from U.S. average rates per fuel, not measured. It is the average of all plants "
         "that run, not the marginal rate.",
     }

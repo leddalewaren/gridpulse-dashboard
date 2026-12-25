@@ -5,7 +5,7 @@ import json
 import pandas as pd
 import pytest
 
-from gridpulse import fuels, prices, tools
+from gridpulse import GridPulse, fuels, prices, tools
 from gridpulse._http import SourceError
 from gridpulse.checks import check
 from gridpulse.nws import EVENTS
@@ -323,10 +323,10 @@ def test_history_says_where_it_ends_and_whose_it_is(use, monkeypatch):
     assert r["history_notes"].endswith("Source: EIA hourly. The newest hour is 19.1 hours old.")
     # In California that was still yesterday. And if its operator doesn't answer, EIA's numbers there are lower
     notes = use("get_fuel_mix", iso="caiso", hours=6)["history_notes"]
-    assert "19.1 hours old, so today is not in it. CAISO did not answer" in notes
+    assert "so today is not in it. CAISO's own hours are missing, and EIA has less solar, wind and batteries" in notes
     own = generation("caiso", "2026-12-25 01:00", "CAISO, hourly averages", (26473, 22201, 2199), SUN=-66, NG=8324)
     monkeypatch.setattr(Grid, "fuel_mix", lambda self, iso, hours: own)
-    r = use("get_fuel_mix", iso="caiso", hours=6)
+    r = use("get_fuel_mix", iso="caiso", hours=2)
     assert r["history_notes"].endswith("Source: CAISO, hourly averages. The newest hour is 68 minutes old.")
     assert by_hour(r)[0] == {
         "hour_ending": "5:00 PM PST on Dec 24",
@@ -337,6 +337,35 @@ def test_history_says_where_it_ends_and_whose_it_is(use, monkeypatch):
         "Natural Gas": 8324,
         "Solar": 0,
     }
+
+
+def test_a_history_that_begins_late_says_so(use, monkeypatch):
+    """Texas's file begins with yesterday, and nobody should take that for the first hour that was asked for."""
+    ends = pd.date_range("2026-12-24 07:00", "2026-12-25 02:00", freq="h")
+    past = pd.concat([generation("ercot", t, "ERCOT, hourly averages", WND=9000, NG=9000) for t in ends])
+    monkeypatch.setattr(Grid, "generation_now", lambda self, iso="all": past.tail(2))
+    monkeypatch.setattr(Grid, "fuel_mix", lambda self, iso, hours: past)
+    notes = lambda hours: use("get_fuel_mix", iso="ercot", hours=hours)["history_notes"]
+    late = "The oldest is 1:00 AM CST on Dec 24, because ERCOT gives nothing before that."
+    assert notes(48).endswith(f"The newest hour is 8 minutes old. {late}") and late not in notes(20)
+
+
+def test_hours_that_are_missing_in_between_are_named(use, monkeypatch):
+    ends = [*pd.date_range("2026-12-24 07:00", "2026-12-24 10:00", freq="h"), pd.Timestamp("2026-12-25 02:00")]
+    past = pd.concat([generation("spp", t, "SPP, hourly averages", WND=9000) for t in ends])
+    monkeypatch.setattr(Grid, "generation_now", lambda self, iso="all": past.tail(1))
+    monkeypatch.setattr(Grid, "fuel_mix", lambda self, iso, hours: past)
+    r = use("get_fuel_mix", iso="spp", hours=20)
+    assert "nothing for 4:00 AM CST on Dec 24 to 7:00 PM CST on Dec 24, and" in r["history_notes"]
+    assert len(by_hour(r)) == 5 and r["daily_gwh"] == []
+
+
+def test_the_agent_knows_which_operators_publish_their_hours():
+    operators = GridPulse(eia_api_key="k").operators
+    assert set(tools._OWN_HOURS) == {key for key, one in operators.items() if hasattr(one, "generation_history")}
+    (about,) = [d for d in tools.DEFINITIONS if d["name"] == "get_fuel_mix"]
+    minutes_old = about["description"].split("Readings are minutes old")[0]
+    assert all(key in minutes_old for key, one in operators.items() if hasattr(one, "generation") and key != "nyiso")
 
 
 @pytest.mark.parametrize("missing", [SourceError("EIA", "did not answer in time"), None])
