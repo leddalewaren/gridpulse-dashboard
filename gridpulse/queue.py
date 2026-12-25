@@ -469,13 +469,14 @@ class QueueClient:
         PJM has two lists, that of its old process and that of the cycles which have replaced it since 2023. A project
         that moved to a cycle is in both, and only the second one is kept up to date.
         """
+        text = lambda cell: (cell.text or "").strip() or None  # an empty field has a line break in it
         # The site takes 19 seconds to compress the 23 MB of the first list, and one to send them as they are
         answers = (
             self._get("pjm", headers={"Accept-Encoding": "identity"}),
             self._http["pjm"].post(PJM_CYCLES, data={"jsonModel": "{}"}),
         )
         old, new = (
-            pd.DataFrame([{cell.tag: cell.text for cell in project} for project in ET.fromstring(answer.content)])
+            pd.DataFrame([{cell.tag: text(cell) for cell in project} for project in ET.fromstring(answer.content)])
             for answer in answers
         )
         both = "ProjectNumber Name CommercialName State County Status MWEnergy ProjectType Fuel SubmittedDate".split()

@@ -18,8 +18,10 @@
     <Fuel>Natural Gas,Storage,Hybrid</Fuel>
     <SubmittedDate>9/11/2021</SubmittedDate>
     <RequestedInServiceDate>6/1/2029</RequestedInServiceDate>
-    <CommercialOperationMilestone></CommercialOperationMilestone>
-    <TSRMW></TSRMW>
+    <CommercialOperationMilestone>
+    </CommercialOperationMilestone>
+    <TSRMW>
+    </TSRMW>
   </Project>
   <Project>
     <ProjectNumber>AG1-460</ProjectNumber>
@@ -35,12 +37,14 @@
     <MWO>329.0</MWO>
     <MWEnergy>30.0</MWEnergy>
     <MWCapacity>12.0</MWCapacity>
-    <MWInService></MWInService>
+    <MWInService>
+    </MWInService>
     <Fuel>Storage</Fuel>
     <SubmittedDate>9/30/2020</SubmittedDate>
     <RequestedInServiceDate>12/15/2030</RequestedInServiceDate>
     <CommercialOperationMilestone>12/15/2030</CommercialOperationMilestone>
-    <TSRMW></TSRMW>
+    <TSRMW>
+    </TSRMW>
   </Project>
   <Project>
     <ProjectNumber>AG2-660</ProjectNumber>
@@ -60,15 +64,18 @@
     <Fuel>Storage</Fuel>
     <SubmittedDate>3/31/2021</SubmittedDate>
     <RequestedInServiceDate>10/31/2029</RequestedInServiceDate>
-    <CommercialOperationMilestone></CommercialOperationMilestone>
-    <TSRMW></TSRMW>
+    <CommercialOperationMilestone>
+    </CommercialOperationMilestone>
+    <TSRMW>
+    </TSRMW>
   </Project>
   <Project>
     <ProjectNumber>AG2-014</ProjectNumber>
     <Cycle>TC2</Cycle>
     <Stage>Phase 3</Stage>
     <Name>Meadow Lake 345 kV</Name>
-    <CommercialName></CommercialName>
+    <CommercialName>
+    </CommercialName>
     <State>IN</State>
     <County>White</County>
     <Status>Active</Status>
@@ -81,8 +88,10 @@
     <Fuel>Storage</Fuel>
     <SubmittedDate>10/19/2020</SubmittedDate>
     <RequestedInServiceDate>4/1/2029</RequestedInServiceDate>
-    <CommercialOperationMilestone></CommercialOperationMilestone>
-    <TSRMW></TSRMW>
+    <CommercialOperationMilestone>
+    </CommercialOperationMilestone>
+    <TSRMW>
+    </TSRMW>
   </Project>
   <Project>
     <ProjectNumber>AF2-126</ProjectNumber>
@@ -103,14 +112,16 @@
     <SubmittedDate>2/28/2020</SubmittedDate>
     <RequestedInServiceDate>6/1/2028</RequestedInServiceDate>
     <CommercialOperationMilestone>6/1/2028</CommercialOperationMilestone>
-    <TSRMW></TSRMW>
+    <TSRMW>
+    </TSRMW>
   </Project>
   <Project>
     <ProjectNumber>C01-1390</ProjectNumber>
     <Cycle>C01</Cycle>
     <Stage>Phase 1</Stage>
     <Name>Joshua Falls 765 kV</Name>
-    <CommercialName></CommercialName>
+    <CommercialName>
+    </CommercialName>
     <State>VA</State>
     <County>Campbell</County>
     <Status>Active</Status>
@@ -123,15 +134,18 @@
     <Fuel>Nuclear</Fuel>
     <SubmittedDate>4/23/2026</SubmittedDate>
     <RequestedInServiceDate>6/1/2033</RequestedInServiceDate>
-    <CommercialOperationMilestone></CommercialOperationMilestone>
-    <TSRMW></TSRMW>
+    <CommercialOperationMilestone>
+    </CommercialOperationMilestone>
+    <TSRMW>
+    </TSRMW>
   </Project>
   <Project>
     <ProjectNumber>C01-2089</ProjectNumber>
     <Cycle>C01</Cycle>
     <Stage>Phase 1</Stage>
     <Name>Carson - Rawlings 500kV</Name>
-    <CommercialName></CommercialName>
+    <CommercialName>
+    </CommercialName>
     <State>VA</State>
     <County>Dinwiddie</County>
     <Status>Active</Status>
@@ -144,15 +158,18 @@
     <Fuel>Solar,Storage,Hybrid</Fuel>
     <SubmittedDate>4/27/2026</SubmittedDate>
     <RequestedInServiceDate>10/1/2031</RequestedInServiceDate>
-    <CommercialOperationMilestone></CommercialOperationMilestone>
-    <TSRMW></TSRMW>
+    <CommercialOperationMilestone>
+    </CommercialOperationMilestone>
+    <TSRMW>
+    </TSRMW>
   </Project>
   <Project>
     <ProjectNumber>C01-2241</ProjectNumber>
     <Cycle>C01</Cycle>
     <Stage>Phase 1</Stage>
     <Name>Erie West 345 kV</Name>
-    <CommercialName></CommercialName>
+    <CommercialName>
+    </CommercialName>
     <State>PA</State>
     <County>Erie</County>
     <Status>Active</Status>
@@ -162,10 +179,13 @@
     <MWEnergy>0.0</MWEnergy>
     <MWCapacity>1100.0</MWCapacity>
     <MWInService>0.0</MWInService>
-    <Fuel></Fuel>
+    <Fuel>
+    </Fuel>
     <SubmittedDate>4/27/2026</SubmittedDate>
     <RequestedInServiceDate>12/1/2031</RequestedInServiceDate>
-    <CommercialOperationMilestone></CommercialOperationMilestone>
-    <TSRMW></TSRMW>
+    <CommercialOperationMilestone>
+    </CommercialOperationMilestone>
+    <TSRMW>
+    </TSRMW>
   </Project>
 </Projects>

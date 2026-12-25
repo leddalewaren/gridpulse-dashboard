@@ -22,21 +22,31 @@
   <Project>
     <ProjectNumber>1302456</ProjectNumber>
     <Name>PJM-TVA</Name>
-    <CommercialName></CommercialName>
+    <CommercialName>
+    </CommercialName>
     <State>N/A</State>
     <County>N/A</County>
     <Status>Confirmed</Status>
-    <TransmissionOwner></TransmissionOwner>
+    <TransmissionOwner>
+    </TransmissionOwner>
     <MaximumFacilityOutput>300</MaximumFacilityOutput>
-    <MWEnergy></MWEnergy>
-    <MWCapacity></MWCapacity>
-    <MWInService></MWInService>
+    <MWEnergy>
+    </MWEnergy>
+    <MWCapacity>
+    </MWCapacity>
+    <MWInService>
+    </MWInService>
     <ProjectType>Long-Term Firm Transmission</ProjectType>
-    <Fuel></Fuel>
-    <SubmittedDate></SubmittedDate>
-    <CommercialOperationMilestone></CommercialOperationMilestone>
-    <ProjectedInServiceDate></ProjectedInServiceDate>
-    <ActualInServiceDate></ActualInServiceDate>
+    <Fuel>
+    </Fuel>
+    <SubmittedDate>
+    </SubmittedDate>
+    <CommercialOperationMilestone>
+    </CommercialOperationMilestone>
+    <ProjectedInServiceDate>
+    </ProjectedInServiceDate>
+    <ActualInServiceDate>
+    </ActualInServiceDate>
   </Project>
   <Project>
     <ProjectNumber>AB1-056</ProjectNumber>
@@ -49,13 +59,15 @@
     <MaximumFacilityOutput>247.8</MaximumFacilityOutput>
     <MWEnergy>247.8</MWEnergy>
     <MWCapacity>64.4</MWCapacity>
-    <MWInService></MWInService>
+    <MWInService>
+    </MWInService>
     <ProjectType>Generation Interconnection</ProjectType>
     <Fuel>Offshore Wind</Fuel>
     <SubmittedDate>8/31/2015</SubmittedDate>
     <CommercialOperationMilestone>12/31/2027</CommercialOperationMilestone>
     <ProjectedInServiceDate>12/31/2027</ProjectedInServiceDate>
-    <ActualInServiceDate></ActualInServiceDate>
+    <ActualInServiceDate>
+    </ActualInServiceDate>
   </Project>
   <Project>
     <ProjectNumber>AC1-034</ProjectNumber>
@@ -68,13 +80,15 @@
     <MaximumFacilityOutput>75</MaximumFacilityOutput>
     <MWEnergy>75</MWEnergy>
     <MWCapacity>42.75</MWCapacity>
-    <MWInService></MWInService>
+    <MWInService>
+    </MWInService>
     <ProjectType>Generation Interconnection</ProjectType>
     <Fuel>Solar</Fuel>
     <SubmittedDate>8/11/2016</SubmittedDate>
     <CommercialOperationMilestone>12/31/2027</CommercialOperationMilestone>
     <ProjectedInServiceDate>12/31/2027</ProjectedInServiceDate>
-    <ActualInServiceDate></ActualInServiceDate>
+    <ActualInServiceDate>
+    </ActualInServiceDate>
   </Project>
   <Project>
     <ProjectNumber>AC2-029</ProjectNumber>
@@ -87,18 +101,21 @@
     <MaximumFacilityOutput>70</MaximumFacilityOutput>
     <MWEnergy>70</MWEnergy>
     <MWCapacity>26.6</MWCapacity>
-    <MWInService></MWInService>
+    <MWInService>
+    </MWInService>
     <ProjectType>Generation Interconnection</ProjectType>
     <Fuel>Solar</Fuel>
     <SubmittedDate>2/2/2017</SubmittedDate>
     <CommercialOperationMilestone>12/31/2027</CommercialOperationMilestone>
     <ProjectedInServiceDate>12/31/2027</ProjectedInServiceDate>
-    <ActualInServiceDate></ActualInServiceDate>
+    <ActualInServiceDate>
+    </ActualInServiceDate>
   </Project>
   <Project>
     <ProjectNumber>AE2-289</ProjectNumber>
     <Name>Frostburg 138 kV</Name>
-    <CommercialName></CommercialName>
+    <CommercialName>
+    </CommercialName>
     <State>MD</State>
     <County>Allegany</County>
     <Status>Active</Status>
@@ -106,13 +123,16 @@
     <MaximumFacilityOutput>80</MaximumFacilityOutput>
     <MWEnergy>80</MWEnergy>
     <MWCapacity>11.76</MWCapacity>
-    <MWInService></MWInService>
+    <MWInService>
+    </MWInService>
     <ProjectType>Generation Interconnection</ProjectType>
     <Fuel>Wind</Fuel>
     <SubmittedDate>3/29/2019</SubmittedDate>
-    <CommercialOperationMilestone></CommercialOperationMilestone>
+    <CommercialOperationMilestone>
+    </CommercialOperationMilestone>
     <ProjectedInServiceDate>12/31/2021</ProjectedInServiceDate>
-    <ActualInServiceDate></ActualInServiceDate>
+    <ActualInServiceDate>
+    </ActualInServiceDate>
   </Project>
   <Project>
     <ProjectNumber>AF1-123 - moved to TC1</ProjectNumber>
@@ -125,13 +145,15 @@
     <MaximumFacilityOutput>833</MaximumFacilityOutput>
     <MWEnergy>833</MWEnergy>
     <MWCapacity>253.2</MWCapacity>
-    <MWInService></MWInService>
+    <MWInService>
+    </MWInService>
     <ProjectType>Generation Interconnection</ProjectType>
     <Fuel>Offshore Wind</Fuel>
     <SubmittedDate>9/17/2019</SubmittedDate>
     <CommercialOperationMilestone>12/31/2032</CommercialOperationMilestone>
     <ProjectedInServiceDate>12/31/2032</ProjectedInServiceDate>
-    <ActualInServiceDate></ActualInServiceDate>
+    <ActualInServiceDate>
+    </ActualInServiceDate>
   </Project>
   <Project>
     <ProjectNumber>AF1-285</ProjectNumber>
@@ -150,12 +172,14 @@
     <SubmittedDate>10/2/2019</SubmittedDate>
     <CommercialOperationMilestone>12/31/2026</CommercialOperationMilestone>
     <ProjectedInServiceDate>12/31/2026</ProjectedInServiceDate>
-    <ActualInServiceDate></ActualInServiceDate>
+    <ActualInServiceDate>
+    </ActualInServiceDate>
   </Project>
   <Project>
     <ProjectNumber>AG2-014 - moved to TC2</ProjectNumber>
     <Name>Meadow Lake 345 kV</Name>
-    <CommercialName></CommercialName>
+    <CommercialName>
+    </CommercialName>
     <State>IN</State>
     <County>White</County>
     <Status>Active</Status>
@@ -163,12 +187,15 @@
     <MaximumFacilityOutput>50</MaximumFacilityOutput>
     <MWEnergy>50</MWEnergy>
     <MWCapacity>20</MWCapacity>
-    <MWInService></MWInService>
+    <MWInService>
+    </MWInService>
     <ProjectType>Generation Interconnection</ProjectType>
     <Fuel>Storage</Fuel>
     <SubmittedDate>10/19/2020</SubmittedDate>
-    <CommercialOperationMilestone></CommercialOperationMilestone>
+    <CommercialOperationMilestone>
+    </CommercialOperationMilestone>
     <ProjectedInServiceDate>4/1/2029</ProjectedInServiceDate>
-    <ActualInServiceDate></ActualInServiceDate>
+    <ActualInServiceDate>
+    </ActualInServiceDate>
   </Project>
 </Projects>
