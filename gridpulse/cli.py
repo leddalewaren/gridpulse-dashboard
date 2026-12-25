@@ -13,7 +13,8 @@ from rich.table import Table
 
 from . import __version__, fuels
 from ._time import age_text
-from .regions import EVERYWHERE
+from .queue import URLS
+from .regions import EVERYWHERE, region_key
 
 console = Console()
 _region = click.option("--iso", default="all", show_default=True, help="A region such as caiso, or all")
@@ -54,7 +55,7 @@ def main():
 
 @main.command("fuel-mix")
 @_region
-@click.option("--hours", default=0, help="Hourly history from EIA instead of right now")
+@click.option("--hours", default=0, help="Hourly history instead of right now. In some regions it ends about a day ago")
 @_csv
 def fuel_mix(iso, hours, csv):
     """What is generating power right now, by fuel (MW)."""
@@ -155,28 +156,32 @@ def prices(iso, csv):
 @main.command("queue")
 @_region
 @click.option("--tech", default=None, help="solar, wind, battery, gas, nuclear, hydro")
+@click.option("--state", default=None, help="Nevada or NV")
+@click.option("--status", default=None, help="in study, study done, agreement signed, under construction")
 @click.option("--min-mw", default=0.0, show_default=True, type=float)
 @click.option("--stats", is_flag=True, help="Totals only")
 @_csv
-def queue(iso, tech, min_mw, stats, csv):
+def queue(iso, tech, state, status, min_mw, stats, csv):
     """Projects waiting to connect to the grid."""
     with _grid("Downloading the operators' lists (up to 30 seconds)...") as gp:
-        df = gp.queue(iso=iso, tech=tech, min_mw=min_mw)
+        df = gp.queue(iso=iso, tech=tech, min_mw=min_mw, status=status, state=state)
         totals = gp.projects.stats(df)
     if stats and not csv:
         console.print(
             f"\n[bold]{totals.get('total_projects', 0):,}[/bold] projects, "
             f"[bold]{totals.get('total_mw', 0) / 1000:,.0f} GW[/bold]\n"
         )
-        for title, name, rows in (("By technology", "technology", "by_technology"), ("By region", "iso", "by_iso")):
-            table = Table(title=title, box=box.SIMPLE)
-            for heading, side in (
-                (name.capitalize() if name != "iso" else "Region", "left"),
-                ("Projects", "right"),
-                ("GW", "right"),
-            ):
-                table.add_column(heading, justify=side)
-            for row in totals.get(rows, [])[:10]:
+        for heading, name in (
+            ("Status", "status"),
+            ("Technology", "technology"),
+            ("Planned year", "year"),
+            ("Region", "iso"),
+            ("State", "state"),
+        ):
+            table = Table(title=f"By {heading.lower()}", box=box.SIMPLE)
+            for column, side in ((heading, "left"), ("Projects", "right"), ("GW", "right")):
+                table.add_column(column, justify=side)
+            for row in totals[f"by_{name}"][:12]:
                 table.add_row(
                     _label(row[name]) if name == "iso" else row[name],
                     f"{row['projects']:,}",
@@ -203,10 +208,16 @@ def queue(iso, tech, min_mw, stats, csv):
             text(row.get("technology")),
             f"{row['capacity_mw']:,.0f}",
             text(row.get("state")),
-            text(row.get("status"), 24),
+            text(row.get("status")),
             text(row.get("queue_date"), 10),
         )
     _show(df, table, csv)
+    if not csv and region_key(iso) == "all":  # or "nothing found" in Ohio would read like "nothing planned"
+        console.print(
+            f"From the lists of {', '.join(_label(key) for key in URLS)}. PJM, Bonneville and the utilities outside "
+            "the markets have no list that GridPulse can read.",
+            style="dim",
+        )
 
 
 @main.command("serve")

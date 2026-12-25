@@ -197,8 +197,8 @@ def test_every_city_gets_its_own_weather(market, web):
     everywhere = market.weather(every_city=True).set_index("city")
     assert len(everywhere) == 42 and everywhere["temp_f"].idxmin() == "Minneapolis"
     assert everywhere.loc["Atlanta", "iso"] == "southeast" and everywhere.loc["Miami", "iso"] == "florida"
-    chicago = everywhere.loc["Chicago", ["iso", "feels_like_f", "wind_mph", "humidity_pct", "sunlight_w_m2", "sky"]]
-    assert chicago.tolist() == ["pjm", 6.5, 12.9, 66, 0, "clear"]
+    chicago = everywhere.loc["Chicago", ["iso", "feels_like_f", "wind_mph", "sunlight_w_m2", "sky"]]
+    assert chicago.tolist() == ["pjm", 6.5, 12.9, 0, "clear"]
 
 
 def test_a_city_without_a_reading_is_left_out(market, web):
@@ -225,21 +225,59 @@ def test_the_sky_in_words(code, word):
 # ── The weather ahead ────────────────────────────────────────────────────────
 
 
-@pytest.mark.parametrize("asked, hours", [(48, 48), (12, 12), (500, 72), (0, 0)])
-def test_the_forecast_begins_with_this_hour(market, asked, hours):
-    df = market.weather_forecast(asked)
-    assert df.groupby("iso").size().to_dict() == (dict.fromkeys(MAIN, hours) if hours else {})
-    if hours:
-        assert df["datetime"].min() == T("2026-12-25 03:00")
-        assert df["datetime"].max() == T("2026-12-25 02:00") + pd.Timedelta(hours=hours)
+def ahead(market, city):
+    """{"tonight": (hours after the first one of the forecast, first and last), ...}. The latitude is taken off."""
+    lat = next(c.lat for _, c in EVERY if c.name == city)
+    rows = market.weather_forecast().query("city == @city")
+    return {r.part: (round(r.low_f - lat), round(r.high_f - lat)) for r in rows.itertuples()}
+
+
+def test_tonight_and_tomorrow_are_on_each_citys_own_clock(market):
+    """It is 10:10 PM in Boston and 7:10 PM in Seattle, so nothing is left of today."""
+    assert ahead(market, "Boston") == {"tonight": (0, 7), "tomorrow": (8, 19)}  # from 10 PM to 5 AM, from 6 AM to 5 PM
+    assert ahead(market, "Chicago") == {"tonight": (0, 8), "tomorrow": (9, 20)}  # PJM keeps Boston's clock
+    assert ahead(market, "Seattle") == {"tonight": (0, 10), "tomorrow": (11, 22)}
+    df = market.weather_forecast()
+    assert df["city"].nunique() == 42 and df["gust_mph"].equals(df["high_f"])  # in this pretend world they are the same
+
+
+@pytest.mark.parametrize(
+    "now, parts",
+    [
+        ("2026-12-25 16:20", {"today": (0, 6), "tonight": (7, 18), "tomorrow": (19, 30)}),  # 11:20 AM
+        ("2026-12-25 05:30", {"today": (0, 17), "tonight": (18, 29), "tomorrow": (30, 41)}),  # half past midnight
+        ("2026-12-25 22:59", {"today": (0, 0), "tonight": (1, 12), "tomorrow": (13, 24)}),  # 5:59 PM
+    ],
+)
+def test_the_day_is_divided_the_same_way_at_every_hour(market, web, clock_at, now, parts):
+    clock_at(now)
+    web.on("open-meteo.com", Sky(now))
+    assert ahead(market, "Boston") == parts
 
 
 def test_an_old_forecast_begins_with_this_hour_too(market, web, clock_at, monkeypatch):
-    market.weather_forecast(12)
+    market.weather_forecast()
     web.on("open-meteo.com", 503)
     wait(monkeypatch, module._hourly_cache, 3)
-    clock_at("2026-12-25 06:10")
-    assert market.weather_forecast(12)["datetime"].min() == T("2026-12-25 06:00")
+    clock_at("2026-12-25 06:10")  # 1:10 AM in Boston, so tonight is the evening to come
+    assert ahead(market, "Boston") == {"today": (3, 19), "tonight": (20, 31), "tomorrow": (32, 43)}
+
+
+def test_a_forecast_without_numbers_is_empty(market, web):
+    nothing = {"time": ["2026-12-25T03:00"], "temperature_2m": [None], "wind_gusts_10m": [None]}
+    web.on("open-meteo.com", [{"hourly": nothing}] * 42)
+    assert market.weather_forecast().empty
+
+
+def test_the_coming_hours_are_from_the_weather_services_blend_and_now_is_not(market, web):
+    """Open-Meteo's usual model stuck at 32°F in cities that were to freeze. For this very hour it is the better one."""
+    market.weather_forecast()
+    market.model_weather(8)
+    web.on("open-meteo.com", [{"current": {}}] * len(EVERY))
+    market.weather()
+    asked = [r.url.params for r in web.asked("open-meteo")]
+    assert [params.get("models") for params in asked] == ["ncep_nbm_conus", None, None]
+    assert "forecast_hours" in asked[0] and "past_days" in asked[1] and "current" in asked[2]
 
 
 def test_the_model_gets_days_back_and_three_days_ahead(market):
@@ -254,7 +292,7 @@ def test_the_model_gets_days_back_and_three_days_ahead(market):
 def test_a_city_without_a_forecast_is_left_out_and_nothing_is_made_up(market, web):
     play = Sky(NOW)
     web.on("open-meteo.com", lambda request: [{}, *play(request)[1:]])  # Los Angeles
-    assert set(market.weather_forecast(6)["iso"]) == set(MAIN) - {"caiso"}
+    assert set(market.weather_forecast()["city"]) == {city.name for _, city in EVERY} - {"Los Angeles"}
     others = [city.lat for city in REGIONS["caiso"].cities[1:]]
     assert market.model_weather(10)[0]["caiso"].iloc[0] == pytest.approx(sum(others) / len(others))
 
@@ -275,7 +313,7 @@ QUESTIONS = {
     "henry_hub": lambda market: market.henry_hub(8),
     "gas_storage": lambda market: market.gas_storage(),
     "weather": lambda market: market.weather(),
-    "weather_forecast": lambda market: market.weather_forecast(48),
+    "weather_forecast": lambda market: market.weather_forecast(),
     "model_weather": lambda market: market.model_weather(10),
 }
 PAGE = "<!doctype html><html><body>We are down, sorry, come back soon</body></html>"
@@ -294,7 +332,7 @@ def test_a_source_that_refuses_is_a_failure(market, web, name, answer):
     [*((name, PAGE) for name in QUESTIONS)]
     + [("henry_hub", {"response": {"data": [{"period": "2026-12-22", "price": "2.7"}]}})]
     + [("gas_storage", storage({area: weeks for area, weeks in STOCKS.items() if area != "R48"}))]
-    + [("weather_forecast", [{}] * 8)],
+    + [("weather_forecast", [{}] * 42), ("weather_forecast", [{"hourly": {"time": ["2026-12-25T03:00"]}}] * 42)],
 )
 def test_an_answer_that_cannot_be_read_is_the_fault_of_the_source(market, web, name, answer):
     web.on("http", answer)

@@ -4,6 +4,7 @@ import datetime as dt
 import threading
 import time
 
+import httpx
 import pandas as pd
 import pytest
 
@@ -406,14 +407,23 @@ def test_state_prices_skip_totals_and_compare_with_the_year_before(web, clock_at
     clock_at(NOW)
     months = [f"2026-{m:02d}" for m in range(10, 0, -1)] + ["2025-12", "2025-11", "2025-10"]
     rows = [
-        {"period": p, "stateid": s, "stateDescription": n, "price": "11" if i == 0 else "10"}
+        {
+            "period": p,
+            "stateid": s,
+            "stateDescription": n,
+            "price": "11" if i == 0 else "10",
+            "customers": "2000000",
+            "sales": "2000",
+            "revenue": "200",
+        }
         for s, n in (("OR", "Oregon"), ("US", "U.S. Total"), ("NEW", "New England"))
         for i, p in enumerate(months)
     ]
     rows.append({"period": "2026-10", "stateid": "HI", "stateDescription": "Hawaii", "price": None})
     web.on("retail-sales", {"response": {"total": str(len(rows)), "data": rows}})
-    df = EIAClient(KEY).state_retail_prices("Industrial")
-    assert df.to_dict("records") == [
+    df = EIAClient(KEY).state_retail_prices("Industrial").set_index("state", drop=False)
+    assert list(df.index) == ["OR", "US"] and df["state_name"]["US"] == "United States"  # "NEW" is New England
+    assert df.loc[["OR"]].to_dict("records") == [
         {
             "state": "OR",
             "state_name": "Oregon",
@@ -421,10 +431,86 @@ def test_state_prices_skip_totals_and_compare_with_the_year_before(web, clock_at
             "period": "2026-10",
             "avg_12m_cents_kwh": 10.0,
             "delta_pct": 10.0,
+            "year_before_cents_kwh": 10.0,
+            "bill_usd_month": 100.0,  # 200 million dollars from 2 million customers
+            "use_kwh_month": 1000,
         }
     ]
     with pytest.raises(ValueError, match="Unknown sector"):
         EIAClient(KEY).state_retail_prices("bakery")
+
+
+def test_a_year_of_power_in_each_state(web, clock_at):
+    clock_at(NOW)
+    months = [f"2026-{m:02d}" for m in range(10, 0, -1)] + ["2025-12", "2025-11", "2025-10"]
+    fuel = lambda place, code, gwh: [
+        {"period": p, "location": place, "fueltypeid": code, "generation": str(gwh)} for p in months
+    ]
+    rows = fuel("OK", "ALL", 100) + fuel("OK", "WND", 60) + fuel("OK", "NG", 30) + fuel("US", "ALL", 9000)
+    rows += fuel("PR", "ALL", 5) + fuel("CT", "ALL", 50) + fuel("CT", "NUC", 55)  # pumping water takes the difference
+    web.on("electric-power-operational-data", {"response": {"total": str(len(rows)), "data": rows}})
+    df = EIAClient(KEY).state_generation()
+    made = {iso: dict(zip(g["fuel_code"], g["mwh"] / 1000, strict=True)) for iso, g in df[df["mwh"] > 0].groupby("iso")}
+    states = {"OK": {"WND": 720, "NG": 360, "OTH": 120}, "CT": {"NUC": 660}}  # 12 months, and not 13
+    assert made == {**states, "US": {"OTH": 108000}}
+    assert set(df["datetime"]) == {pd.Timestamp("2026-10-01")}
+
+
+def test_the_year_that_is_not_over_is_compared_with_the_same_days(web, clock_at):
+    clock_at("2025-03-02 12:00")  # 7 AM Eastern
+    days = pd.date_range("2024-01-01", "2025-03-02")
+    use = {2024: 1000, 2025: 1100}
+    rows = [{"period": f"{d:%Y-%m-%d}", "respondent": "ERCO", "value": str(use[d.year] * 1000)} for d in days]
+    rows[-1]["value"] = "5"  # today has only a few hours
+    web.on("daily-region-data", {"response": {"total": str(len(rows)), "data": rows[::-1]}})
+    df = EIAClient(KEY).demand_by_year("ercot")
+    assert df["year"].tolist() == [2024, 2025] and df["twh"].tolist() == [366.0, 66.0]  # 31 + 28 days, and March 1
+    assert df["last_day"].dt.strftime("%Y-%m-%d").tolist() == ["2024-12-31", "2025-03-01"]
+    assert pd.isna(df["change_pct"][0]) and df["change_pct"][1] == 8.2  # 60 days with 1,100 against 61 with 1,000
+
+
+def test_the_key_never_follows_a_redirect(web, clock_at):
+    clock_at(NOW)
+    web.on("api.eia.gov", httpx.Response(302, headers={"location": "https://elsewhere.example/x"}))
+    with pytest.raises(SourceError, match="error 302"):
+        EIAClient(KEY).state_generation()
+    assert not web.asked("elsewhere.example")
+
+
+def test_a_place_without_the_total_of_a_month_is_left_out(web, clock_at):
+    """Washington, D.C. had 53% renewable power, because the gas of four months and one total were missing."""
+    clock_at(NOW)
+    months = [f"2026-{m:02d}" for m in range(10, 0, -1)] + ["2025-12", "2025-11"]
+    rows = [
+        {
+            "period": p,
+            "location": place,
+            "fueltypeid": "ALL",
+            "generation": None if (place, p) == ("DC", "2026-10") else "5",
+        }
+        for place in ("DC", "OK")
+        for p in months
+    ]
+    web.on("electric-power-operational-data", {"response": {"total": str(len(rows)), "data": rows}})
+    assert set(EIAClient(KEY).state_generation()["iso"]) == {"OK"}
+
+
+def test_every_year_of_one_state(web, clock_at):
+    clock_at(NOW)
+    amounts = {("2005", "ALL"): 100, ("2005", "COW"): 80, ("2025", "ALL"): 120, ("2025", "WND"): 60}
+    rows = [
+        {"period": year, "location": "OK", "fueltypeid": code, "generation": str(gwh)}
+        for (year, code), gwh in amounts.items()
+    ]
+    web.on("electric-power-operational-data", {"response": {"total": str(len(rows)), "data": rows}})
+    client = EIAClient(KEY)
+    df = client.generation_by_year("OK")
+    made = {(f"{r.datetime:%Y-%m-%d}", r.fuel_code): r.mwh / 1000 for r in df[df["mwh"] > 0].itertuples()}
+    old = {("2005-12-31", "COL"): 80, ("2005-12-31", "OTH"): 20}
+    assert made == {**old, ("2025-12-31", "WND"): 60, ("2025-12-31", "OTH"): 60} and set(df["iso"]) == {"OK"}
+    client.generation_by_year("OK")
+    (asked,) = web.asked("electric-power-operational-data")
+    assert asked.url.params["frequency"] == "annual" and asked.url.params["facets[location][0]"] == "OK"
 
 
 def test_pjm_labels_its_forecast_by_the_start_of_the_hour(eia):

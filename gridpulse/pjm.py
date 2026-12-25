@@ -53,7 +53,8 @@ class PJMClient(Source):
     name = "PJM"
 
     def __init__(self, api_key: str):
-        super().__init__(headers={"Ocp-Apim-Subscription-Key": api_key, "Accept": "application/json"})
+        headers = {"Ocp-Apim-Subscription-Key": api_key, "Accept": "application/json"}
+        super().__init__(headers=headers, follow_redirects=False)
 
     def prices(self) -> pd.DataFrame:
         return _prices_cache.get("rt", readable(self.name, self._prices))

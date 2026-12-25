@@ -10,6 +10,8 @@ from dataclasses import dataclass
 
 import pandas as pd
 
+from ._http import SourceError
+
 
 @dataclass(frozen=True)
 class Fuel:
@@ -36,10 +38,12 @@ FUELS: dict[str, Fuel] = {
     "WNB": Fuel("Wind + Battery", "renewable"),
     "OTH": Fuel("Other", "other", 960),
     "UNK": Fuel("Other", "other", 960),
-    # Three names that only the operators' own feeds use, because they publish these fuels together
-    "REN": Fuel("Other Renewables", "renewable"),  # New York: solar farms, landfill gas, wood, waste
+    # Names that only the operators' own feeds use, because they publish these fuels together or apart
+    "REN": Fuel("Other Renewables", "renewable"),  # New York: landfill gas, wood, waste
     "VER": Fuel("Wind + Solar", "renewable"),  # Bonneville
     "FOS": Fuel("Fossil + Biomass", "fossil", 960),  # Bonneville, mostly gas
+    "SHY": Fuel("Small Hydro", "renewable"),  # California, where only small plants count toward the state's target
+    "LHY": Fuel("Large Hydro", "renewable"),
     "BAT": Fuel("Battery", "storage"),
     "PS": Fuel("Pumped Storage", "storage"),
     "OES": Fuel("Other Storage", "storage"),
@@ -47,8 +51,12 @@ FUELS: dict[str, Fuel] = {
 }
 RENEWABLE = {code for code, fuel in FUELS.items() if fuel.kind == "renewable"}
 STORAGE = {code for code, fuel in FUELS.items() if fuel.kind == "storage"}
+WIND_AND_SOLAR = {"WND", "SUN", "VER", "SNB", "WNB"}
 
-COLUMNS = ["datetime", "iso", "fuel", "fuel_code", "mwh", "is_renewable", "source"]
+# What some operators publish for the same minute. It belongs to the moment and not to a fuel, so all rows of a moment
+# have the same, and it is empty where the source doesn't give it. Net imports below zero are power that flows out.
+BESIDE = ["demand_mw", "net_load_mw", "net_imports_mw"]
+COLUMNS = ["datetime", "iso", "fuel", "fuel_code", "mwh", "is_renewable", "source", *BESIDE]
 
 
 def table(rows: pd.DataFrame, source: str) -> pd.DataFrame:
@@ -59,19 +67,18 @@ def table(rows: pd.DataFrame, source: str) -> pd.DataFrame:
     out["fuel"] = codes.map({code: fuel.label for code, fuel in FUELS.items()})
     out["is_renewable"] = codes.isin(list(RENEWABLE))
     out["source"] = source
-    return out[COLUMNS]
+    return out.reindex(columns=COLUMNS)
 
 
-def reading(iso: str, when, megawatts, source: str) -> pd.DataFrame:
-    """One moment of one region as a generation table. `megawatts` is a list of (fuel code, MW).
-
-    A code may come more than once, such as biomass and biogas, and is then added up. Missing values are
-    left out.
-    """
-    rows = pd.DataFrame(list(megawatts), columns=["fuel_code", "mwh"])
-    rows["mwh"] = pd.to_numeric(rows["mwh"], errors="coerce")
-    rows = rows.dropna().groupby("fuel_code", as_index=False)["mwh"].sum()
-    return table(rows.assign(datetime=pd.Timestamp(when), iso=iso), source)
+def tabulate(readings: pd.DataFrame, iso: str, name: str, kind: str) -> pd.DataFrame:
+    """The readings or hours of an operator, see _readings.py, as a generation table. `kind` is "5-min", for example."""
+    readings = readings.rename_axis(index="datetime", columns=None)
+    beside = readings.reindex(columns=BESIDE).apply(pd.to_numeric, errors="coerce")
+    made = readings.drop(columns=BESIDE, errors="ignore")
+    rows = made.melt(ignore_index=False, var_name="fuel_code", value_name="mwh").dropna()
+    if rows.empty:
+        raise SourceError(name, "sent no generation data")
+    return table(rows.join(beside).reset_index().assign(iso=iso), f"{name}, {kind}")
 
 
 def newest(df: pd.DataFrame) -> pd.DataFrame:
@@ -83,7 +90,8 @@ def shares(df: pd.DataFrame) -> pd.DataFrame:
     """Renewable and carbon-free share and CO2 per MWh, for the newest reading of each region.
 
     Columns: iso, datetime, total_mwh, renewable_mwh, renewable_pct, nuclear_mwh, carbon_free_mwh,
-    carbon_free_pct, co2_lbs_mwh, top_fuel, source
+    carbon_free_pct, co2_lbs_mwh, top_fuel, source, demand_mw, net_load_mw, net_imports_mw. The last three are for the
+    same minute and empty where the source has no demand or imports. Net load is demand minus wind and solar.
     """
     if df.empty:
         return pd.DataFrame()
@@ -96,6 +104,9 @@ def shares(df: pd.DataFrame) -> pd.DataFrame:
         by_kind = made.groupby(lambda code: FUELS[code].kind).sum()
         renewable, nuclear = float(by_kind.get("renewable", 0)), float(by_kind.get("nuclear", 0))
         by_label = made.groupby(lambda code: FUELS[code].label).sum()
+        demand, net_load, net_imports = group[BESIDE].iloc[0]
+        if pd.isna(net_load):  # only California publishes its own
+            net_load = demand - made[made.index.isin(list(WIND_AND_SOLAR))].sum()
         out.append(
             {
                 "iso": iso,
@@ -109,6 +120,9 @@ def shares(df: pd.DataFrame) -> pd.DataFrame:
                 "co2_lbs_mwh": round(sum(FUELS[code].co2 * mwh for code, mwh in made.items()) / total),
                 "top_fuel": by_label.idxmax(),
                 "source": group["source"].iloc[0],
+                "demand_mw": demand,
+                "net_load_mw": net_load,
+                "net_imports_mw": net_imports,
             }
         )
     return (

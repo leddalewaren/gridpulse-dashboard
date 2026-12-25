@@ -44,11 +44,12 @@ def _wait(attempt: int, response: httpx.Response | None = None) -> float:
 
 
 class RetryClient:
-    def __init__(self, timeout: float = 30, source: str | None = None, **kwargs):
+    def __init__(self, timeout: float = 30, source: str | None = None, follow_redirects: bool = True, **kwargs):
+        """With a key in the headers, `follow_redirects` has to be off: it would take the key along to any address."""
         headers = {"User-Agent": USER_AGENT, **(kwargs.pop("headers", None) or {})}
         self._source = source
         self._client = httpx.Client(
-            timeout=timeout, follow_redirects=True, headers=headers, transport=TRANSPORT, **kwargs
+            timeout=timeout, follow_redirects=follow_redirects, headers=headers, transport=TRANSPORT, **kwargs
         )
 
     def get(self, url: str, **kwargs) -> httpx.Response:

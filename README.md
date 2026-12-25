@@ -45,13 +45,14 @@ The page is open to your own computer only. `gridpulse serve --host 0.0.0.0` ope
 | What | Source | How old |
 |---|---|---|
 | Demand | EIA, and the operator's own numbers for California | 1 to 3 hours, under one in California |
-| Generation | the operators' own feeds for California, Texas, New York, the Midwest, the Great Plains and Bonneville, EIA for the rest | minutes, or a day from EIA |
+| Generation | the operators' own feeds, for the hours before too, except that the Midwest's are from EIA. EIA for the Mid-Atlantic (PJM) and the utilities | minutes, or a day from EIA |
 | Prices | the operators' own feeds | minutes. PJM publishes a day later |
+| Day-ahead prices, which only the agent has | the operators' own files, without PJM | settled the day before, for each hour of today and, from about noon, of tomorrow |
 | Projects waiting to connect | six operators' public queue lists | days to a month |
 | Planned plants, retail prices, gas | EIA | days to two months |
-| Weather and warnings | Open-Meteo and the National Weather Service | minutes |
+| Weather and warnings | Open-Meteo and the National Weather Service. Tonight and tomorrow come from the Service's blend of models | minutes |
 
-The page and the agent say how old their numbers are, and old ones are marked. When a source fails, its last numbers stay for a few hours, with their age. After that the page says what is missing. It doesn't fill the gap with a guess.
+The page and the agent say how old their numbers are, and old ones are marked. When a source fails, its last numbers stay for a few hours, with their age, and weather warnings for one hour. After that the page says what is missing. It doesn't fill the gap with a guess.
 
 EIA does. Until a region's reading arrives, it lists the operator's forecast as demand, and when a feed stops, it repeats old numbers, once for eleven days. GridPulse recognizes both and leaves them out. EIA also counts the charging of California's batteries as demand, which at noon is about a third of what it shows. That's why California's demand comes from its grid operator.
 
@@ -67,11 +68,25 @@ EIA publishes the grid operators' own forecasts, but only until midnight. GridPu
 
 ## The agent
 
-It's a tool loop on the Claude API with seven tools: demand, demand forecast, prices, fuel mix, weather, a renewables summary and the interconnection queue. It can go around eight times at most, and if it isn't done by then it says so.
+It's a tool loop on the Claude API with nine tools:
+
+| Tool | What the agent can look up |
+|---|---|
+| Demand | the newest hour, whole days, any day since 2019 beside today, and growth by year |
+| Demand forecast | the next 36 hours, with the error measured in the backtest |
+| Prices | the newest by zone or hub, split into energy, congestion and losses |
+| Day-ahead prices | what each market settled in advance for every hour of today and tomorrow |
+| Generation | by fuel, now, hour by hour and day by day for ten days, with batteries and imports |
+| State profile | power prices, bills and use, and the fuel mix since 2005 |
+| Weather | now, tonight and tomorrow in 42 cities, and every alert of a state, county by county |
+| Renewable share | all regions side by side |
+| Projects | what waits for a connection, and what is planned or being built |
+
+It can go around eight times at most, and if it isn't done by then it says so.
 
 A tool that fails sends its error back as the result, so the model can try something else or say what's missing. The tools do the arithmetic, convert the times and say how old each reading is, because that's where the first version went wrong. It called day-old wind "current" and once slipped a decimal place.
 
-After each answer, code compares the figures in it with the tool results. If one isn't there and doesn't follow from them, the answer goes back once for a correction. The page prints the tools, the age of their data and the result of that check under the answer. Figures that only the question or an earlier answer has are listed as repeated. When figures in real answers were made wrong on purpose, the check caught about 9 in 10.
+After each answer, code compares the figures in it with the tool results. A figure can also follow from others: from a calculation that is written out, as the total of a table, or as the difference or share of two. If one can't be traced, the answer goes back once for a correction. The page prints the tools, the age of their data and the result of that check under the answer. Figures that only the question or an earlier answer has are listed as repeated. When figures in real answers were made wrong on purpose, the check caught more than 8 in 10.
 
 ## How it fits together
 
@@ -80,18 +95,18 @@ After each answer, code compares the figures in it with the tool results. If one
 | `gridpulse/_http.py`, `_cache.py` | One way to ask every source: three tries, then a clear error. The last good copy stays for a while if a source goes down. |
 | `gridpulse/eia.py` | Federal demand, forecasts and generation. |
 | `gridpulse/caiso.py`, `nyiso.py`, `pjm.py`, ... | One client for each grid operator. |
-| `gridpulse/queue.py` | Turns six different queue lists into one table. |
+| `gridpulse/queue.py` | Turns six different queue lists into one table, and reads the federal list of planned plants. |
 | `gridpulse/regions.py` | Names, clocks and record demand of every region, in one place. |
 | `gridpulse/client.py` | The `GridPulse` object. The page, the command line and the agent all go through it. |
 | `gridpulse/demand_model.py`, `holidays.py` | The demand forecast. Its measured error is in `backtest.json`. |
 | `gridpulse/intelligence.py` | The "What stands out" list. Fixed rules, no AI. |
-| `gridpulse/query_engine.py`, `tools.py`, `checks.py` | The agent, its tools and the check of its figures. |
+| `gridpulse/query_engine.py`, `tools/`, `checks.py` | The agent, its tools (one file for each subject) and the check of its figures. |
 | `web/` | A FastAPI backend and the page, in plain JavaScript without libraries. |
 
-`pip install pytest`, then `pytest`, runs more than 500 tests in seconds, without the internet.
+`pip install pytest`, then `pytest`, runs more than 800 tests in seconds, without the internet.
 
 ## What I'd fix next
 
 - PJM's queue is missing, because PJM offers no file that a program can download.
 - New England's forecast has the largest error, probably because so much solar power there sits on roofs, where no meter tells the operator how much it makes.
-- The check on the agent's answers looks at figures. It misses some, and it doesn't notice a wrong explanation.
+- The check on the agent's answers looks at figures. It misses some, and it doesn't notice a wrong explanation around a right number. Most mistakes that are left are of that kind.

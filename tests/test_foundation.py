@@ -9,12 +9,14 @@ import pandas as pd
 import pytest
 
 import gridpulse._http as http
-from gridpulse import GridPulse, fuels, prices
+from gridpulse import GridPulse, day_ahead, fuels, prices
 from gridpulse._cache import Cache
 from gridpulse._http import USER_AGENT, RetryClient, SourceError
 from gridpulse._time import age_text, clock, iso_z, to_utc
-from gridpulse._together import INNER, SECONDS, together
-from gridpulse.regions import CITIES, MAIN, MARKETS, REGIONS, demand_level, region_key
+from gridpulse._together import INNER, SECONDS, optional, together
+from gridpulse.client import NeedsKey
+from gridpulse.regions import CITIES, EVERYWHERE, MAIN, MARKETS, REGIONS, BadQuestion, demand_level, region_key
+from gridpulse.states import STATE_NAMES
 
 # ── Requests ─────────────────────────────────────────────────────────────────
 
@@ -219,7 +221,8 @@ def test_the_table_of_regions_is_complete():
         "southeast",
         "florida",
     }
-    assert all(25 < city.lat < 48 and -123 < city.lon < -71 for city in cities)
+    assert all(25 < city.lat < 48 and -123 < city.lon < -71 and city.state in STATE_NAMES for city in cities)
+    assert {city.name for city in cities if city.apart} == {"Los Angeles", "Portland", "Seattle", "Spokane"}
     assert all(REGIONS[key].place and REGIONS[key].states and REGIONS[key].city for key in MAIN)
     assert "Chicago" in {city.name for city in REGIONS["pjm"].cities}  # not in MISO, although it is in the Midwest
 
@@ -229,6 +232,14 @@ def test_the_table_of_regions_is_complete():
 )
 def test_what_people_write_is_understood(said, key):
     assert region_key(said) == key
+
+
+def test_the_names_on_the_page_and_eias_codes_are_understood():
+    """The tools answered with "APS" and "Duke FL", and refused both as a question."""
+    for key, region in EVERYWHERE.items():
+        for name in (region.label, region.eia, region.name, region.eia.lower(), region.label.upper()):
+            assert region_key(name) == key, name
+    assert region_key("Southern Company") == "soco"  # the table says "Southern Company (AL, GA, MS)"
 
 
 def test_an_unknown_region_gets_a_helpful_answer():
@@ -286,7 +297,8 @@ def test_a_region_that_makes_nothing_is_left_out():
 def test_regions_without_generation_at_eia_do_not_spoil_the_others():
     class Feed:
         def generation(self):
-            return fuels.reading("caiso", pd.Timestamp("2026-12-25 01:50"), [("SUN", 100.0), ("NG", 300.0)], "CAISO")
+            now = pd.DataFrame({"SUN": 100.0, "NG": 300.0}, index=[pd.Timestamp("2026-12-25 01:50")])
+            return fuels.tabulate(now, "caiso", "CAISO", "5-min")
 
         def fuel_mix(self, iso, hours):
             return pd.DataFrame(columns=fuels.COLUMNS)
@@ -299,8 +311,94 @@ def test_regions_without_generation_at_eia_do_not_spoil_the_others():
     assert gp.renewable_summary().set_index("iso")["renewable_pct"].to_dict() == {"caiso": 25.0}
     assert gp.generation_now("caiso")["mwh"].sum() == 400  # read from the same copy, not asked for again
 
+    class Back(Feed):  # EIA was late once, and for minutes there was "no generation data" for PJM
+        def fuel_mix(self, iso, hours):
+            now = pd.DataFrame({"COL": 700.0}, index=[pd.Timestamp("2026-12-25 01:00")])
+            return fuels.tabulate(now, iso, "EIA", "hourly")
+
+    gp._eia = Back()
+    assert gp.generation_now("pjm")["mwh"].sum() == 700
+
+
+class Source:
+    """Plays an operator or EIA. It has the last `hours` hours, and notes what it is asked for."""
+
+    def __init__(self, source, *regions, hours=80, trouble=None):
+        self.source, self.regions, self.hours, self.trouble, self.asked = source, regions, hours, trouble, []
+
+    def generation_history(self, first, last):
+        self.asked.append((first, last))
+        if self.trouble:
+            raise self.trouble
+        ends = pd.date_range(end=pd.Timestamp(last).floor("h"), periods=self.hours, freq="h")
+        rows = [{"datetime": t, "iso": iso, "fuel_code": "NG", "mwh": 1.0} for t in ends for iso in self.regions]
+        return fuels.table(pd.DataFrame(rows), self.source).query("@first <= datetime <= @last")
+
+    def fuel_mix(self, iso, start=None, end=None, hours=48):
+        df = self.generation_history(pd.Timestamp("2026-12-24 07:00") - pd.Timedelta(hours=hours), "2026-12-24 07:00")
+        return df if iso == "all" else df[df["iso"] == iso]
+
+    def close(self):
+        pass
+
+
+def test_californias_hours_are_its_operators_and_eia_stands_in(clock_at):
+    clock_at("2026-12-25 05:28")
+    gp = GridPulse(eia_api_key="k")
+    own, eia = Source("CAISO", "caiso"), Source("EIA", "caiso", "pjm")
+    gp.operators, gp._eia = {"caiso": own}, eia
+    df = gp.fuel_mix("caiso", hours=3)
+    assert set(df["source"]) == {"CAISO"} and not eia.asked
+    assert df["datetime"].tolist() == [pd.Timestamp(f"2026-12-25 0{hour}:00") for hour in (5, 4, 3)]
+    everywhere = gp.fuel_mix("all", hours=3)
+    assert everywhere.groupby("iso")["source"].unique().str.join("").to_dict() == {"caiso": "CAISO", "pjm": "EIA"}
+    assert everywhere["datetime"].is_monotonic_decreasing
+    assert set(gp.fuel_mix("pjm")["source"]) == {"EIA"} and len(own.asked) == 2
+
+    own.trouble = SourceError("CAISO", "answered with error 503")
+    assert set(gp.fuel_mix("caiso")["source"]) == set(gp.fuel_mix("all")["source"]) == {"EIA"}
+    before = len(own.asked)
+    gp.fuel_mix("caiso", start="2020-01-01T00")  # it has a file for each day, so nobody asks it for years
+    assert len(own.asked) == before
+
+
+def test_yesterday_and_today_are_worth_more_than_two_older_days_but_not_than_a_week(clock_at):
+    """Texas has a file that begins with yesterday. EIA has all the hours before that, and ends about a day ago."""
+    clock_at("2026-12-25 07:20")  # 1:20 AM in Texas
+    gp = GridPulse(eia_api_key="k")
+    gp.operators, gp._eia = {"ercot": Source("ERCOT", "ercot", hours=25)}, Source("EIA", "ercot")
+    whose = lambda **asked: set(gp.fuel_mix("ercot", **asked)["source"])
+    assert whose(hours=48) == {"ERCOT"} and whose(hours=168) == {"EIA"}
+    assert whose(start="2026-12-24T07") == {"ERCOT"} and whose(start="2026-12-20T07") == {"EIA"}
+
+
+def test_one_silent_operator_costs_only_its_own_hours(clock_at, monkeypatch):
+    clock_at("2026-12-25 05:28")
+    gp = GridPulse(eia_api_key="k")
+    silent = Source("BPA", "bpa")
+    silent.generation_history = lambda first, last: threading.Event().wait(2)
+    gp.operators = {"bpa": silent, "nyiso": Source("NYISO", "nyiso")}
+    gp._eia = Source("EIA", "bpa", "nyiso", "pjm")
+    monkeypatch.setattr("gridpulse.client.together", lambda jobs, seconds: together(jobs, seconds / 50))
+    whose = gp.fuel_mix("all", hours=3).groupby("iso")["source"].unique().str.join("").to_dict()
+    assert whose == {"bpa": "EIA", "nyiso": "NYISO", "pjm": "EIA"}
+
+
+def test_new_england_wants_an_account_for_its_prices_only():
+    gp = GridPulse(eia_api_key="k")
+    assert hasattr(gp.operators["isone"], "generation") and "isone" not in repr(gp)
+    with pytest.raises(NeedsKey, match="Make a free account"):
+        gp.lmp("isone")
+    gp = GridPulse(eia_api_key="k", isone_username="a-name", isone_password="a-word")
+    assert gp.missing_key("isone") is None and "isone" in repr(gp)
+
 
 # ── Slow sources ─────────────────────────────────────────────────────────────
+
+
+def test_nobody_waits_long_for_an_extra():
+    assert optional(lambda: 5) == 5
+    assert optional(lambda: threading.Event().wait(0.2), seconds=0.01) is None
 
 
 def test_a_silent_source_is_given_up_after_a_while(web, monkeypatch):
@@ -341,6 +439,45 @@ def test_what_could_not_be_checked_is_said_and_never_looks_like_a_quiet_day():
     assert signals[0]["headline"] == (
         "Not checked right now: demand, the days ahead, prices, generation, natural gas and weather warnings"
     )
+
+
+class Auctions:
+    """Plays an operator whose prices of today are out. Tomorrow's come, are missing, or make trouble."""
+
+    def __init__(self, iso, today=20.0, tomorrow=None):
+        self.iso, self.prices = iso, dict(zip(day_ahead.days(iso), (today, tomorrow), strict=True))
+
+    def day_ahead(self, day):
+        price = self.prices[day]
+        if isinstance(price, Exception):
+            raise price
+        rows = [{"datetime": end, "zone": "Hub", "lmp": price} for end in day_ahead.hours(self.iso, day)]
+        return prices.table(rows if price else None, self.iso, "day-ahead, hourly")
+
+
+def test_the_prices_of_today_and_tomorrow_come_together_and_fail_apart(clock_at, caplog):
+    clock_at("2026-12-25 19:00")
+    trouble, gp = SourceError("MISO", "answered with error 503"), GridPulse(eia_api_key="k")
+    gp.operators = {
+        "caiso": Auctions("caiso"),
+        "ercot": Auctions("ercot", trouble, None),
+        "miso": Auctions("miso", 30.0, trouble),
+        "nyiso": Auctions("nyiso", None, None),
+        "isone": Auctions("isone", 25.0, 26.0),
+        "spp": Auctions("spp", 10.0, 11.0),
+    }
+    df = gp.day_ahead("isone")
+    assert df["lmp"].tolist() == [25.0] * 24 + [26.0] * 24 and df["datetime"].is_monotonic_increasing
+    assert df["datetime"].iloc[0] == pd.Timestamp("2026-12-25 06:00")  # 1 AM in New England
+    assert gp.day_ahead("miso")["lmp"].tolist() == [30.0] * 24 and "MISO answered with error 503" in caplog.text
+    with pytest.raises(SourceError, match="error 503"):
+        gp.day_ahead("ercot")
+    with pytest.raises(SourceError, match="NYISO gave no day-ahead prices for today"):  # they came out yesterday
+        gp.day_ahead("nyiso")
+    assert gp.day_ahead("all").groupby("iso").size().to_dict() == {"caiso": 24, "miso": 24, "isone": 48, "spp": 48}
+    for iso in ("pjm", "bpa"):
+        with pytest.raises(BadQuestion, match="Markets with them: caiso, ercot, miso, nyiso, isone, spp"):
+            gp.day_ahead(iso)
 
 
 def test_one_slow_market_costs_only_its_own_prices(monkeypatch):

@@ -7,13 +7,24 @@ import pandas as pd
 # datetime  UTC end of the interval the price is for
 # zone      a name people can read, such as "New York City" or "Houston Hub"
 # lmp       locational marginal price in $/MWh, which is energy + congestion + loss. California adds the
-#           cost of its carbon market, so there the three parts are a little less than the price
-# market    how the price was made: "real-time, 5-min", "real-time, 15-min" or "real-time, hourly, verified"
+#           cost of its carbon market, so there the three parts are less than the price
+# market    how the price was made: "real-time, 5-min", "real-time, 15-min", "real-time, hourly, verified" or
+#           "day-ahead, hourly"
 COLUMNS = ["datetime", "iso", "zone", "lmp", "energy", "congestion", "loss", "market"]
 
 # SPP runs a second market in the Rocky Mountains. It has an energy price of its own and hardly any lines to the
 # Great Plains, and SPP's demand and generation leave it out. So it doesn't belong in SPP's average or spread.
 SPP_WEST = "West Hub (Rockies)"
+
+# What to know before comparing the places of a market, or the parts of its prices
+NOTES = {
+    "spp": f"{SPP_WEST} is a market of its own and is not in the average or the spread.",
+    "caiso": "greenhouse_gas is what California's carbon market adds to the price.",
+    # ERCOT's rules say so in the Nodal Protocols, Section 22, Attachment P: energy (system lambda) minus shift factor
+    # times shadow price for every full power line. Losses are shared out by average, outside the price
+    "ercot": "ERCOT's prices are made of energy and congestion, without a part for losses. The source gives only the "
+    "sum, but a difference between two hubs in the same interval is congestion.",
+}
 
 
 def comparable(zones: pd.DataFrame) -> pd.DataFrame:

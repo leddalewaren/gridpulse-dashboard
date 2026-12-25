@@ -199,7 +199,7 @@ def create_app(
                     # Why a price is missing: no market, no key, or no answer
                     "price_note": None
                     if len(zones)
-                    else "No market"
+                    else "No own market"
                     if key not in MARKETS
                     else "Needs a free key"
                     if gp.missing_key(key)
@@ -274,7 +274,7 @@ def create_app(
 
     @app.get("/api/generation")
     def generation(iso: str, hours: int = 48):
-        """What runs now, by fuel, and the hours before. The history comes from EIA and ends about a day ago."""
+        """What runs now, by fuel, and the hours before. If those are from EIA, they end about a day ago."""
         key = region_key(iso)
         if key in ("all", "us48"):
             raise BadQuestion(f"Choose one region: {', '.join(REGIONS)}")
@@ -289,14 +289,15 @@ def create_app(
                 f"Generation data for {REGIONS[key].label}", "is missing, because its source sent nothing"
             )
         columns = ["datetime", "fuel", "fuel_code", "mwh"]
-        shares = fuels.shares(newest)
+        shares, history = fuels.shares(newest), found.get("history")
         return send(
             {
                 "iso": key,
                 "now": newest[["fuel", "fuel_code", "mwh"]].sort_values("mwh", ascending=False),
                 "summary": shares.iloc[0].to_dict() if len(shares) else None,
                 "storage_codes": sorted(fuels.STORAGE),
-                "history": found["history"][columns].sort_values("datetime") if "history" in found else [],
+                "history": history[columns].sort_values("datetime") if history is not None else [],
+                "history_source": history["source"].iloc[0] if history is not None and len(history) else None,
                 "history_problem": problems.get("history"),
             }
         )

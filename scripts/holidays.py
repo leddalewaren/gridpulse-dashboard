@@ -146,6 +146,8 @@ def main() -> None:
     print(f"Lower 48, all nine days: {total['with']}% with the curves, {total['without']}% without")
     text = ",\n".join(f' "{name}": {json.dumps(curve)}' for name, curve in curves.items())
     holidays.STORED.write_text("{\n" + text + "\n}\n")
+    measured = {**demand_model.backtest(), "special_days": {way: float(total[way]) for way in ("with", "without")}}
+    demand_model.STORED.write_text(json.dumps(measured, indent=1) + "\n")
 
 
 if __name__ == "__main__":

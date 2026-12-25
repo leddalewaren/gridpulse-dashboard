@@ -157,7 +157,7 @@ function drawTiles(now) {
   const priced = now.regions
     .filter((r) => r.price && !isOld(r.price.datetime, OLD_PRICE))
     .sort((a, b) => a.price.average - b.price.average);
-  const dayOld = now.regions.filter((r) => r.generation && isOld(r.generation.datetime, 3)).length;
+  const older = now.regions.filter((r) => r.generation && isOld(r.generation.datetime, 3)).map((r) => label(r.iso));
   const warned = now.regions.filter((r) => r.alerts.some((a) => !a.event.endsWith("Watch")));
   const week = gas?.length > 5 ? (gas.at(-1).price_mmbtu / gas.at(-6).price_mmbtu - 1) * 100 : null;
   $("now").replaceChildren(
@@ -183,7 +183,7 @@ function drawTiles(now) {
       "",
       now.renewable_percent === null
         ? problem("shares", "No data")
-        : `of generation in ${now.renewable_regions} regions, hydro included${dayOld ? `. ${dayOld} readings are a day old` : ""}`,
+        : `of generation in ${now.renewable_regions} regions, hydro included${older.length ? `. Older reading: ${older.join(", ")}` : ""}`,
     ),
     tile(
       "Natural gas",
@@ -199,7 +199,7 @@ function drawTiles(now) {
       now.problems.alerts ? "–" : String(warned.length),
       warned.length === 1 ? "region" : "regions",
       now.problems.alerts ||
-        (warned.length ? warned.map((r) => place(r.iso)).join(", ") : "No warning that matters to a grid"),
+        (warned.length ? warned.map((r) => place(r.iso)).join(", ") : "None in the eight regions below"),
     ),
   );
 }
@@ -208,8 +208,8 @@ const place = (iso) => regions[iso]?.place || label(iso); // for people who don'
 
 // ── Region cards ───────────────────────────────────────────────────────────
 
-// A number that is older than usual says so. PJM's and New England's renewable share always does, because without a
-// key they have no live feed
+// A number that is older than usual says so. PJM's renewable share always does, because it has no live feed without a
+// key
 const isOld = (time, hours) => Date.now() - new Date(time) > hours * HOUR;
 const OLD_PRICE = 1.5; // hours, the same as in web/app.py
 const aged = (text, time, hours) => [
@@ -355,14 +355,15 @@ const LAYERS = {
         tip: (c) =>
           at[c] && [
             shapes.states[c].name,
-            at[c].map((a) => ({
-              value: a.event,
-              name: `${a.areas} ${a.areas === 1 ? "area" : "areas"}, until ${dayAndClock(a.until, EASTERN)}`,
-            })),
+            at[c].map((a) => {
+              const from = new Date(a.begins) > Date.now() ? `from ${dayAndClock(a.begins, a.tz)} ` : "";
+              const until = `until ${a.until ? dayAndClock(a.until, a.tz) : "further notice"}`;
+              return { value: a.event, name: `${a.areas} ${a.areas === 1 ? "area" : "areas"}, ${from}${until}` };
+            }),
             at[c][0].why,
           ],
         note: Object.keys(at).length
-          ? "Heat, cold, ice, wind, storms and fire weather. Floods and marine warnings are left out."
+          ? "Heat, cold, snow, ice, wind, storms and fire weather. Floods, advisories and marine warnings are left out."
           : "There is no such warning anywhere in the country right now.",
       };
     },
@@ -686,7 +687,7 @@ function loadFocus() {
         h(
           "p",
           { class: "empty" },
-          `${region.label} is a federal power seller. It has no market, so there is no price to show.`,
+          `${region.label} is a federal power seller without a market of its own, so there is no price to show.`,
         ),
       );
       return;
@@ -703,8 +704,9 @@ function loadFocus() {
     const zones = data.zones;
     $("prices-about").textContent =
       `${dollars(data.average)} per MWh on average, ${clock(zones[0].datetime, region.tz)}`;
+    const why = iso === "ercot" ? "full power lines keep" : "full power lines or losses keep"; // Texas doesn't price losses
     $("prices-note").textContent = [
-      `${zones[0].market.replace(/^\w/, (c) => c.toUpperCase())}. Where zones differ, full power lines or losses keep cheap power from getting there.`,
+      `${zones[0].market.replace(/^\w/, (c) => c.toUpperCase())}. Where zones differ, ${why} cheap power from getting there.`,
       data.note,
     ]
       .filter(Boolean)
@@ -786,8 +788,11 @@ function drawHistory(chart, data, region) {
   const keys = FUELS.filter((fuel) => rows.some((row) => row.parts[fuel.name] > 0.0005));
   const top = Math.max(...rows.map((row) => Object.values(row.parts).reduce((a, b) => a + Math.max(0, b), 0)));
   const digits = top < 10 ? 2 : 1;
-  $("history-about").textContent = `GW by fuel, up to ${dayAndClock(rows.at(-1).t, region.tz)}`;
-  $("history-note").textContent = "EIA publishes hourly generation about a day late, so this chart stops there.";
+  $("history-about").textContent =
+    `GW by fuel, from ${dayAndClock(rows[0].t - HOUR, region.tz)} to ${dayAndClock(rows.at(-1).t, region.tz)}`;
+  $("history-note").textContent = data.history_source.startsWith("EIA")
+    ? "EIA publishes hourly generation about a day late, so this chart stops there."
+    : `Source: ${data.history_source}.${isOld(rows[0].t, 44) ? "" : " It gave nothing older."}${rows.at(-1).t - rows[0].t > (rows.length - 1) * HOUR ? " It gave nothing for the hours left empty." : ""}`;
   $("history-legend").replaceChildren(legend(keys.map((k) => ({ ...k, box: true }))));
   stackChart(chart, { rows, keys, tz: region.tz, unit: "GW", digits });
   tables.history = {

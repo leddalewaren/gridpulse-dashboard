@@ -9,11 +9,15 @@ import pandas as pd
 
 from ._cache import Cache
 from ._http import RetryClient, SourceError, readable
-from ._time import utc_now
+from ._time import to_local, utc_now
 from .regions import CITIES, MAIN, City
 
 EIA_BASE = "https://api.eia.gov/v2"
 WEATHER_URL = "https://api.open-meteo.com/v1/forecast"
+# The National Blend of Models of the Weather Service, for the coming hours. Compared with the Service's own forecast
+# for 42 cities on December 25, 2026, its lows were 2.0°F off and its highs 0.9. Open-Meteo's usual choice was 3.0 and
+# 2.6 off, and stuck at 32°F in cities that were to freeze. For the weather right now the usual choice is better.
+BLEND = "ncep_nbm_conus"
 
 # MMBtu of gas for one MWh in a fairly new combined-cycle plant. This is the figure EIA uses for the spark
 # spread it publishes (eia.gov/todayinenergy/detail.php?id=9911). The U.S. fleet averages about 7.6.
@@ -57,6 +61,8 @@ def sky(code, daytime=True) -> tuple[str, str]:
     return words, icon if daytime else _AT_NIGHT.get(icon, icon)
 
 
+# The parts of a day in hours since the last midnight. 30 is 6 AM tomorrow
+PARTS = {"today": (0, 18), "tonight": (18, 30), "tomorrow": (30, 42)}
 FIRST = [(key, CITIES[key][0]) for key in MAIN]  # one city for each main region
 EVERY = [(key, city) for key, cities in CITIES.items() for city in cities]
 
@@ -166,7 +172,7 @@ class MarketClient:
         The weather now in the first city of each main region, or in all 42 cities. A city without a reading is
         left out. `iso` is "southeast" or "florida" for the cities outside the main regions.
 
-        Columns: iso, city, datetime, temp_f, feels_like_f, wind_mph, humidity_pct, sunlight_w_m2, sky, icon
+        Columns: iso, city, datetime, temp_f, feels_like_f, wind_mph, sunlight_w_m2, sky, icon
         """
 
         def fetch():
@@ -174,7 +180,6 @@ class MarketClient:
                 "temperature_2m": "temp_f",
                 "apparent_temperature": "feels_like_f",
                 "wind_speed_10m": "wind_mph",
-                "relative_humidity_2m": "humidity_pct",
                 "shortwave_radiation": "sunlight_w_m2",
             }
             rows = []
@@ -201,29 +206,35 @@ class MarketClient:
 
     def _hourly(self, places: list[tuple[str, City]], names: dict[str, str], **params) -> pd.DataFrame:
         tables = []
-        for key, _, found in self._places(places, hourly=",".join(names), **params):
+        for key, city, found in self._places(places, hourly=",".join(names), **params):
             df = pd.DataFrame(found.get("hourly") or {}).rename(columns={"time": "datetime", **names})
-            tables.append(df.assign(iso=key))
+            tables.append(df.assign(iso=key, city=city))
         df = pd.concat(tables, ignore_index=True)
         df["datetime"] = pd.to_datetime(df["datetime"])
-        return df[["iso", "datetime", *names.values()]]
+        return df[["iso", "city", "datetime", *names.values()]]
 
-    def weather_forecast(self, hours: int = 48) -> pd.DataFrame:
+    def weather_forecast(self) -> pd.DataFrame:
         """
-        Hourly weather forecast for the first city of each main region, from this hour on, at most 72 hours.
+        What is coming in all 42 cities, one row for each city and part of the day on its own clock: "today" from this
+        hour to 6 PM, "tonight" from 6 PM to 6 AM, "tomorrow" from 6 AM to 6 PM. A part that is over has no row.
 
-        Columns: iso, datetime, temp_f, humidity_pct, wind_mph, solar_wm2, precip_prob
+        Columns: city, part, low_f, high_f, gust_mph (the strongest gust, because gusts bring down lines)
         """
-        names = {
-            "temperature_2m": "temp_f",
-            "relative_humidity_2m": "humidity_pct",
-            "wind_speed_10m": "wind_mph",
-            "shortwave_radiation": "solar_wm2",
-            "precipitation_probability": "precip_prob",
-        }
-        df = _hourly_cache.get("72h", readable("Open-Meteo", lambda: self._hourly(FIRST, names, forecast_hours=72)))
-        df = df[df["datetime"] >= pd.Timestamp(utc_now()).floor("h")].dropna(subset=["temp_f"])
-        return df[df.groupby("iso").cumcount() < min(int(hours), 72)].reset_index(drop=True)
+        names = {"temperature_2m": "temp_f", "wind_gusts_10m": "gust_mph"}
+        fetch = lambda: self._hourly(EVERY, names, forecast_hours=72, models=BLEND).dropna()
+        df = _hourly_cache.get("72h", readable("Open-Meteo", fetch))
+        now = pd.Timestamp(utc_now())
+        df = df[df["datetime"] >= now.floor("h")]
+        clocks, rows = {city.name: city.tz for _, city in EVERY}, []
+        for city, hours in df.groupby("city", sort=False):
+            local = hours["datetime"].dt.tz_localize("UTC").dt.tz_convert(clocks[city]).dt.tz_localize(None)
+            hour = (local - pd.Timestamp(to_local(now, clocks[city]).date())) / pd.Timedelta(hours=1)
+            for part, (start, end) in PARTS.items():
+                inside = hours[(hour >= start) & (hour < end)]
+                if len(inside):
+                    temps = inside["temp_f"]
+                    rows.append((city, part, temps.min(), temps.max(), inside["gust_mph"].max()))
+        return pd.DataFrame(rows, columns=["city", "part", "low_f", "high_f", "gust_mph"])
 
     def model_weather(self, days: int) -> tuple[pd.DataFrame, pd.DataFrame]:
         """

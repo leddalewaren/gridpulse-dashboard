@@ -1,5 +1,5 @@
 // The panel where people ask questions. It shows the answer, what was looked up for it, and whether the
-// figures in the answer were found in the data.
+// figures in the answer come from the data or follow from it.
 
 import { h, plain } from "./format.js";
 
@@ -15,6 +15,8 @@ const TOOLS = {
   get_demand: "Demand",
   get_ai_forecast: "Demand forecast",
   get_lmp: "Prices",
+  get_day_ahead_prices: "Day-ahead prices",
+  get_state_profile: "State profile",
   get_fuel_mix: "Generation",
   get_weather: "Weather",
   get_renewable_summary: "Renewable share",
@@ -102,13 +104,14 @@ export function richText(text) {
 
 function proof(result) {
   const looked = result.tool_calls.map((call) => {
-    const where = call.input?.iso && call.input.iso !== "all" ? ` ${String(call.input.iso).toUpperCase()}` : "";
+    const { iso, state, day } = call.input || {};
+    const what = [iso && iso !== "all" && String(iso).toUpperCase(), state, day].filter(Boolean).join(" ");
     const failed = call.ok === false;
     return h(
       "span",
       { class: failed ? "look bad" : "look", title: failed ? plain(call.problem || "") : "" },
-      `${TOOLS[call.tool] || call.tool}${where}`,
-      h("em", {}, failed ? "no data" : call.age || ""),
+      `${TOOLS[call.tool] || call.tool} ${what}`.trim(),
+      h("em", {}, failed ? "no data" : day ? "" : call.age || ""),
     );
   });
   // The check doesn't see every figure, so the page says how many it looked at
@@ -121,12 +124,12 @@ function proof(result) {
       ? h(
           "p",
           { class: "verdict bad" },
-          `▲ ${checked}, ${lost.length} not found in the data: ${lost.join(", ")}${said}`,
+          `▲ ${checked}, ${lost.length} not traced to the data: ${lost.join(", ")}${said}`,
         )
       : !repeated.length
-        ? h("p", { class: "verdict" }, `✓ ${checked}, ${count === 1 ? "" : "all "}found in the data`)
+        ? h("p", { class: "verdict" }, `✓ ${checked}, ${count === 1 ? "" : "all "}traced to the data`)
         : found
-          ? h("p", { class: "verdict" }, `✓ ${checked}, ${found} found in the data${said}`)
+          ? h("p", { class: "verdict" }, `✓ ${checked}, ${found} traced to the data${said}`)
           : h("p", { class: "verdict said" }, `○ ${checked}${said}`);
   return h("div", { class: "proof" }, looked.length ? h("div", { class: "looks" }, looked) : null, verdict);
 }

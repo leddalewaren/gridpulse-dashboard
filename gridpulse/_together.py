@@ -40,3 +40,11 @@ def together(
         else:
             results[name] = job.result()
     return results, errors
+
+
+def optional(job: Callable[[], Any], seconds: float = 3) -> Any:
+    """What `job` returns, or None if it fails or takes too long. For something that is good to have and no more."""
+    found, failed = together({"it": job}, seconds)
+    if failed:
+        log.warning("Done without it: %s", failed["it"])
+    return found.get("it")

@@ -10,8 +10,10 @@ import pandas as pd
 
 from . import demand_model, fuels
 from ._time import age_hours, clock
+from .nws import OFF_THE_MAINLAND
 from .prices import comparable
 from .regions import MAIN, REGIONS
+from .states import STATE_NAMES
 
 # Limits
 HIGH_DEMAND, VERY_HIGH_DEMAND = 70, 85  # percent of the region's record, as in regions.demand_level
@@ -194,22 +196,24 @@ def from_gas(gas: pd.DataFrame, storage: dict) -> list[dict]:
 
 
 def from_alerts(alerts: pd.DataFrame) -> list[dict]:
-    """The widest warning of each kind. Watches are left to the weather panel."""
-    out = []
-    warnings = alerts[~alerts["event"].str.endswith("Watch")] if len(alerts) else alerts
-    for event, rows in warnings.groupby("event", sort=False) if len(warnings) else ():
-        places = _and([REGIONS[iso].place for iso in rows["iso"]])
-        states = sorted({state for text in rows["states"] for state in text.split(", ")})
-        out.append(
-            _signal(
-                "warning",
-                "weather",
-                rows["iso"].iloc[0],
-                f"{event} in {', '.join(states)}",
-                f"In {places}. Why it matters: {rows['why'].iloc[0]}.",
-            )
+    """
+    One statement for each kind of warning on the mainland, the gravest first. It takes the table by state, because
+    the one by region knows nothing of Florida or Arizona. Watches are left to the map.
+    """
+    if alerts.empty:
+        return []
+    warnings = alerts[~alerts["event"].str.endswith("Watch") & ~alerts["state"].isin(OFF_THE_MAINLAND)]
+    return [
+        _signal(
+            "warning",
+            "weather",
+            None,
+            f"{event} in {', '.join(sorted(rows['state']))}",
+            f"{'Widest in' if len(rows) > 1 else 'In'} {STATE_NAMES[rows['state'].iloc[0]]}. "
+            f"Why it matters: {rows['why'].iloc[0]}.",
         )
-    return out
+        for event, rows in warnings.groupby("event", sort=False)
+    ]
 
 
 def rank(signals: list[dict], most: int = 8) -> list[dict]:

@@ -171,11 +171,12 @@ def main():
         "to": say(moments[-1]),
         "regions": regions,
         "operators_apart": {key: float(apart[key]) for key in EVERYWHERE if key in apart},
+        "special_days": demand_model.backtest().get("special_days"),  # from scripts/holidays.py
     }
     print(pd.DataFrame(regions).T.to_string())
     print("Operators' forecasts against demand, all regions:", result["operators_apart"])
     if not args.dry_run and not args.tuning_half:
-        Path(demand_model.__file__).with_name("backtest.json").write_text(json.dumps(result, indent=1) + "\n")
+        demand_model.STORED.write_text(json.dumps(result, indent=1) + "\n")
 
 
 if __name__ == "__main__":
