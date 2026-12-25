@@ -26,7 +26,8 @@ DEFINITIONS = [
             "every whole day in GWh, the share of the record, how far off the operator's forecast was, and that "
             "forecast for the coming hours. For 'all': the newest hour of 18 regions side by side. Demand is usually "
             "1 to 3 hours old, and get_fuel_mix has it from the last minutes for caiso, ercot, isone, miso, spp and "
-            "bpa. With 'day', every hour of one past day since 2019 instead, to compare with last year for example. "
+            "bpa. With 'day', every hour of one past day since 2019 instead, beside the newest reading and beside the "
+            "newest day so far, to compare with last year for example. "
             "With 'by_year', the total of every year since 2019, to see whether demand grows."
         ),
         "input_schema": {
@@ -276,12 +277,37 @@ def _past_day(gp: GridPulse, key: str, day) -> dict:
                 "newest_is_higher_by_mw": rounded(more),
                 "newest_is_higher_by_percent": rounded(more / then["mw"].iloc[0] * 100, 1),
             }
+        if so_far := _day_so_far(recent, demand, region.tz):
+            result["newest_day_so_far_beside_the_same_hours_that_day"] = so_far
     result["notes"] = (
         f"Demand is the average over the hour that ends at the time shown. {_SOURCE.get(key, 'Source: EIA, hourly.')} "
         "One day against another also shows the weather, the weekday and holidays, and not only growth. GridPulse has "
         "no weather of past days."
     )
     return result
+
+
+def _day_so_far(recent: pd.DataFrame, demand: pd.DataFrame, tz: str) -> dict | None:
+    """The newest day beside the same hours of an earlier one, so that the agent doesn't add them up by itself."""
+    during = lambda rows: [to_local(moment - HOUR / 2, tz) for moment in rows["datetime"]]
+    clocks, then = during(recent), during(demand)
+    today = clocks[-1].date()
+    if today == then[-1].date():
+        return None
+    so_far = {when.hour: mw for when, mw in zip(clocks, recent["mw"], strict=True) if when.date() == today}
+    that_day = {when.hour: mw for when, mw in zip(then, demand["mw"], strict=True)}
+    both = so_far.keys() & that_day.keys()  # an hour that is missing on one day is left out of the other, too
+    if not both:
+        return None
+    now_mwh, then_mwh = (sum(day[hour] for hour in both) for day in (so_far, that_day))
+    return {
+        "newest_day": f"{today:%A, %B} {today.day}",
+        "until": clock(recent["datetime"].iloc[-1], tz).split(" on ")[0],
+        "hours_compared": len(both),
+        "newest_day_gwh": rounded(now_mwh / 1000, 1),
+        "that_day_gwh": rounded(then_mwh / 1000, 1),
+        "newest_day_is_higher_by_percent": rounded((now_mwh / then_mwh - 1) * 100, 1),
+    }
 
 
 def _demand_by_year(gp: GridPulse, key: str) -> dict:

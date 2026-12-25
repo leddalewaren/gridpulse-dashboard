@@ -289,6 +289,17 @@ def test_a_day_of_last_year_beside_now(use):
     beside = r["newest_reading_beside_the_same_hour_that_day"]  # 7 PM, the 19th hour of the day
     assert (beside["time"], beside["newest_mw"], beside["that_day_mw"]) == ("7:00 PM CST on Dec 24", 57885, 41800)
     assert (beside["newest_is_higher_by_mw"], beside["newest_is_higher_by_percent"]) == (16085, 38.5)
+    # Midnight to 7 PM on both days. The agent once added up last Christmas by itself, 14 numbers in the answer
+    assert r["newest_day_so_far_beside_the_same_hours_that_day"] == {
+        "newest_day": "Thursday, December 24",
+        "until": "7:00 PM CST",
+        "hours_compared": 19,
+        "newest_day_gwh": 1082.7,
+        "that_day_gwh": 777.1,
+        "newest_day_is_higher_by_percent": 39.3,
+    }
+    same_day = use("get_demand", grid, iso="ercot", day="2026-12-24")
+    assert not [name for name in same_day if name.startswith("newest_day_so_far")]
     off = r["operator_forecast_was_off"]  # the agent once added up 24 gaps by itself
     assert (off["hours_compared"], off["average_miss_mw"], off["hours_with_demand_above_it"]) == (24, 608, 13)
 
