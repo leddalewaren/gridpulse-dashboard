@@ -126,10 +126,12 @@ DEFINITIONS = [
     {
         "name": "get_fuel_mix",
         "description": (
-            "What is generating power right now, in MW by fuel, with each fuel's share, batteries listed apart, and "
-            "the renewable and carbon-free share. Readings are minutes old for caiso, ercot, miso, nyiso, spp and "
-            "bpa, and about a day old for pjm, isone and the other regions: the result says which. Ask for more than "
-            "one hour to get hourly history as well. To compare regions, use get_renewable_summary."
+            "What is generating power right now, in MW by fuel, with each fuel's share, storage listed apart, and "
+            "the renewable and carbon-free share. For caiso, ercot, miso, spp and bpa also demand and net load (demand "
+            "minus wind and solar) at that same minute, and for caiso, miso and bpa net imports. Readings are minutes "
+            "old for caiso, ercot, miso, nyiso, spp and bpa, and about a day old for pjm, isone and the other regions: "
+            "the result says which. Ask for more than one hour to get hourly history as well. To compare regions, use "
+            "get_renewable_summary."
         ),
         "input_schema": {
             "type": "object",
@@ -137,7 +139,8 @@ DEFINITIONS = [
                 "iso": {"type": "string", "description": f"One region: {_REGION}. Or 'all'."},
                 "hours": {
                     "type": "integer",
-                    "description": "Hours of history to add (default 0, at most 48). History ends about a day ago.",
+                    "description": "Hours of history to add (default 0, at most 48), with the energy of complete days. "
+                    "For caiso it ends about an hour ago, for the others about a day ago.",
                 },
             },
             "required": ["iso"],
@@ -157,8 +160,8 @@ DEFINITIONS = [
         "name": "get_renewable_summary",
         "description": (
             "Ranks all regions by renewable share of generation in one call, with the carbon-free share (renewables "
-            "plus nuclear), CO2 per MWh and the largest fuel. Regions with a reading from now come first, and those "
-            "with only an old one (PJM, New England and the utilities) are listed apart."
+            "plus nuclear), estimated CO2 per MWh and the largest fuel. Regions with a reading from now come first, "
+            "and those with only an old one (PJM, New England and the utilities) are listed apart."
         ),
         "input_schema": {
             "type": "object",
@@ -564,6 +567,11 @@ def _prices(gp: GridPulse, iso="all") -> dict:
     return result
 
 
+def _beside(sums) -> dict:
+    """Demand, net load and net imports for the time of the generation. What the source doesn't give is left out."""
+    return {name: _round(sums[name]) for name in fuels.BESIDE if not pd.isna(sums[name])}
+
+
 def _generation(gp: GridPulse, iso="all", hours=None) -> dict:
     key, hours = region_key(iso), _hours(hours, 0, 48)
     df = gp.generation_now(key)
@@ -574,13 +582,13 @@ def _generation(gp: GridPulse, iso="all", hours=None) -> dict:
     regions = []
     for region in order:
         rows, total = df[df["iso"] == region], totals.loc[region]
-        made = (
-            rows[~rows["fuel_code"].isin(list(fuels.STORAGE))].groupby("fuel")["mwh"].sum().sort_values(ascending=False)
-        )
-        stored = rows[rows["fuel_code"].isin(list(fuels.STORAGE))]["mwh"].sum()
+        in_storage = rows["fuel_code"].isin(list(fuels.STORAGE))
+        made = rows[~in_storage].groupby("fuel")["mwh"].sum().sort_values(ascending=False)
+        stored = rows[in_storage].groupby("fuel")["mwh"].sum()
         regions.append(
             {
                 "region": EVERYWHERE[region].label,
+                **_beside(total),
                 "total_generation_mw": _round(total["total_mwh"]),
                 "by_fuel": [
                     # Solar farms read a little below zero at night, which is what they use themselves
@@ -591,7 +599,7 @@ def _generation(gp: GridPulse, iso="all", hours=None) -> dict:
                     }
                     for fuel, mw in made.items()
                 ],
-                "batteries_and_pumped_storage_mw": _round(stored),
+                **({"storage_mw": {kind: _round(mw) for kind, mw in stored.items()}} if len(stored) else {}),
                 "renewable_percent": total["renewable_pct"],
                 "carbon_free_percent": total["carbon_free_pct"],
                 **_when(total["datetime"], region),
@@ -601,30 +609,60 @@ def _generation(gp: GridPulse, iso="all", hours=None) -> dict:
     result = {
         "regions": regions,
         "notes": "Storage is not generation: a positive number is power it gives back, a negative one is charging. "
-        "Generation differs from demand because regions import and export. This is one reading, not a typical, daily "
-        "or yearly share. Hydro includes pumped storage in PJM and MISO, which don't report it apart.",
+        "net_load_mw is demand minus wind and solar. California's is its operator's own figure, in daylight 1 to 2 GW "
+        "above what the numbers here give. net_imports_mw is negative when more flows out than in. Where one of these "
+        "is absent, GridPulse doesn't have it for that region, which doesn't mean zero. This is one reading, not a "
+        "typical, daily or yearly share. Hydro includes pumped storage in PJM and MISO, which don't report it apart.",
     }
     if hours > 1 and key != "all":
-        past = gp.fuel_mix(iso=key, hours=hours)
-        made = ~past["fuel_code"].isin(list(fuels.STORAGE))
-        past = past.assign(mwh=past["mwh"].where(~made, past["mwh"].clip(lower=0)))
-        wide = past.pivot_table(index="datetime", columns="fuel", values="mwh", aggfunc="sum").sort_index()
-        share = (
-            past[made & past["is_renewable"]].groupby("datetime")["mwh"].sum()
-            / past[made].groupby("datetime")["mwh"].sum()
-        )
-        result["hourly_history_mw"] = [
-            {
-                "time": clock(t, EVERYWHERE[key].tz),
-                "renewable_percent": _round(100 * share.get(t, 0), 1),
-                **{fuel: _round(mw) for fuel, mw in row.items() if not pd.isna(mw)},
-            }
-            for t, row in wide.iterrows()
-        ]
-        result["history_notes"] = (
-            f"From EIA. The history ends {age_text(wide.index.max())}, so it does not reach today."
-        )
+        try:
+            result |= _past_generation(gp, key, hours)
+        except RuntimeError as error:  # what runs now is worth having without it
+            result["history_notes"] = f"The hourly history is missing. {error}"
     return result
+
+
+def _past_generation(gp: GridPulse, key: str, hours: int) -> dict:
+    """The hours before, and the energy of the days that are complete. As a list of dicts it was twice as long."""
+    past, tz = gp.fuel_mix(iso=key, hours=hours).sort_values("datetime"), EVERYWHERE[key].tz
+    if past.empty:
+        return {"history_notes": "The hourly history is missing, because its source sent nothing."}
+    in_storage = past["fuel_code"].isin(list(fuels.STORAGE))
+    past["mwh"] = past["mwh"].where(in_storage, past["mwh"].clip(lower=0))
+    hourly = [
+        {
+            "hour_ending": clock(when, tz),
+            **_beside(sums.iloc[0]),
+            "renewable_percent": sums["renewable_pct"].iloc[0],
+            **{fuel: _round(mw) for fuel, mw in rows.groupby("fuel")["mwh"].sum().items()},
+        }
+        for when, rows in past.groupby("datetime")
+        if len(sums := fuels.shares(rows))  # none if all plants stand still
+    ]
+    columns = list(dict.fromkeys(name for row in hourly for name in row))
+
+    middle = past["datetime"] - pd.Timedelta(minutes=30)  # the hour that ends at midnight is still that day's
+    made = past.assign(day=[f"{to_local(t, tz):%a %b %d}" for t in middle])[~in_storage]
+    days = {day: rows for day, rows in made.groupby("day", sort=False) if rows["datetime"].nunique() >= 23}
+
+    source, newest = past["source"].iloc[-1], age_text(past["datetime"].iloc[-1])
+    if to_local(middle.iloc[-1], tz).date() < to_local(utc_now(), tz).date():
+        newest += ", so today is not in it"
+    notes = f"In MW, averaged over the hour that ends at the time shown. Source: {source}. The newest hour is {newest}."
+    if key == "caiso" and source.startswith("EIA"):
+        notes += " CAISO did not answer, and EIA has less solar, wind and batteries there. Don't compare it with now."
+    return {
+        "hourly_history": {"columns": columns, "rows": [[row.get(name) for name in columns] for row in hourly]},
+        "daily_gwh": [
+            {
+                "day": day,
+                "hours": rows["datetime"].nunique(),
+                **{fuel: _round(mwh / 1000, 1) for fuel, mwh in rows.groupby("fuel")["mwh"].sum().items()},
+            }
+            for day, rows in days.items()
+        ],
+        "history_notes": notes,
+    }
 
 
 def _city_weather(key: str, city: City, now: dict | None, ahead: dict) -> dict:
@@ -746,7 +784,9 @@ def _renewables(gp: GridPulse, iso="all") -> dict:
         "regions_with_old_readings_only": listed(df[~is_live]),
         "notes": "Shares of generation inside the region, without imports. Renewable means solar, wind, hydro, "
         "geothermal and biomass. Old readings don't belong in a ranking of now: solar is near zero at night. "
-        "Each is one reading, not a typical, daily or yearly share. Hydro includes pumped storage in PJM and MISO.",
+        "Each is one reading, not a typical, daily or yearly share. Hydro includes pumped storage in PJM and MISO. "
+        "co2_lbs_per_mwh is estimated from U.S. average rates per fuel, not measured. It is the average of all plants "
+        "that run, not the marginal rate.",
     }
 
 

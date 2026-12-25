@@ -74,6 +74,10 @@ def test_text_from_outside_never_becomes_html():
 # ── The cards ────────────────────────────────────────────────────────────────
 
 
+def test_the_history_of_generation_says_whose_it_is(page):
+    assert page().get("/api/generation?iso=caiso").json()["history_source"] == "EIA hourly"
+
+
 def test_a_card_says_why_it_has_no_price(page):
     cards = {card["iso"]: card for card in page().get("/api/now").json()["regions"]}
     assert len(cards) == 8 and cards["nyiso"]["price"]["average"] == 24.07

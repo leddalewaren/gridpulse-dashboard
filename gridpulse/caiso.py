@@ -1,8 +1,7 @@
 """California ISO: 5-minute prices at the three trading hubs, 5-minute generation and demand. No key needed.
 
-Prices:     https://oasis.caiso.com (report PRC_INTVL_LMP, market RTM)
-Generation: the file behind https://www.caiso.com/todays-outlook/supply
-Demand:     the files behind https://www.caiso.com/todays-outlook, one for each day since 2018
+Prices:                https://oasis.caiso.com (report PRC_INTVL_LMP, market RTM)
+Generation and demand: the files behind https://www.caiso.com/todays-outlook, for now and for each day since 2018
 """
 
 from __future__ import annotations
@@ -19,11 +18,11 @@ from . import fuels, prices
 from ._cache import Cache
 from ._http import Source, SourceError, readable
 from ._time import to_local, to_utc, utc_now
+from ._together import optional
 from .regions import REGIONS
 
 PRICES_URL = "https://oasis.caiso.com/oasisapi/SingleZip"
-FUEL_URL = "https://www.caiso.com/outlook/current/fuelsource.csv"
-DEMAND_URL = "https://www.caiso.com/outlook/history/{:%Y%m%d}/demand.csv"  # today's is there too
+OUTLOOK_URL = "https://www.caiso.com/outlook/{}/{}.csv"  # "current" or "history/20261224". Today is in both
 
 HUBS = {
     "TH_NP15_GEN-APND": "NP15 (Northern California)",
@@ -39,19 +38,20 @@ FUELS = {
     "Geothermal": "GEO",
     "Biomass": "BIO",
     "Biogas": "BIO",
-    "Small hydro": "WAT",
-    "Large Hydro": "WAT",
+    "Small hydro": "SHY",
+    "Large hydro": "LHY",
     "Coal": "COL",
     "Nuclear": "NUC",
-    "Natural Gas": "NG",
+    "Natural gas": "NG",
     "Batteries": "BAT",
     "Other": "OTH",
 }
+DEMAND, NET = "Current demand", "Net demand"  # both without what batteries take in
 
 _prices_cache = Cache(ttl=120)  # OASIS turns away callers who come back within seconds
 _generation_cache = Cache(ttl=120)
-_day_cache = Cache(ttl=300, patience=3)  # demand of today and yesterday, which all other regions wait for
-_past_cache = Cache(ttl=7 * 86400, keep=30 * 86400)  # demand of the days before, which doesn't change any more
+_day_cache = Cache(ttl=300, patience=3)  # today and yesterday. All other regions wait for this demand
+_past_cache = Cache(ttl=7 * 86400, keep=30 * 86400)  # the days before, which don't change any more
 log = logging.getLogger("gridpulse")
 
 
@@ -95,20 +95,42 @@ class CAISOClient(Source):
         return _generation_cache.get("now", readable(self.name, self._generation))
 
     def _generation(self) -> pd.DataFrame:
-        df = pd.read_csv(io.BytesIO(self._http.get(FUEL_URL).content))
-        df = df.dropna(subset=[c for c in FUELS if c in df])  # the last lines can be half filled
+        df = self._outlook("current", "fuelsource")
         if df.empty:
             raise SourceError("CAISO", "sent no generation data")
-        tz = REGIONS["caiso"].tz
-        row = df.loc[pd.to_datetime(df["Time"], format="%H:%M").idxmax()]
+        tz, clock = REGIONS["caiso"].tz, df.index.max()
         # The file gives the time but not the day. Around midnight it can still be yesterday's file.
         today = to_local(utc_now(), tz)
         for day in (today, today - dt.timedelta(days=1)):
-            when = to_utc([f"{day:%Y-%m-%d} {row['Time']}"], tz)[0]
+            when = to_utc([f"{day:%Y-%m-%d} {clock}"], tz)[0]
             if when <= utc_now() + dt.timedelta(minutes=15):
                 break
-        megawatts = [(FUELS.get(c, "OTH"), row[c]) for c in df.columns if c not in ("Time", "Imports")]
-        return fuels.reading("caiso", when, megawatts, "CAISO, 5-min")
+        megawatts = [(FUELS.get(name, "OTH"), mw) for name, mw in df.loc[clock].items() if name != "Imports"]
+        used = optional(readable(self.name, lambda: self._used_at(clock))) or {}
+        beside = {"demand": used.get(DEMAND), "net_load": used.get(NET), "net_imports": df.loc[clock].get("Imports")}
+        return fuels.reading("caiso", when, megawatts, "CAISO, 5-min", **beside)
+
+    def _used_at(self, clock: str) -> dict | None:
+        """Demand at this time, if it is among the newest. An older line with this time would be from the day before."""
+        return self._outlook("current", "netdemand").sort_index().tail(3).to_dict("index").get(clock)
+
+    def generation_history(self, first: dt.datetime, last: dt.datetime) -> pd.DataFrame:
+        """
+        The same for every hour between two UTC times, as averages. Each time is the end of its hour.
+
+        EIA has these hours too, but a day late and with less in them. For the one to 2 PM on December 23, 2026, it had
+        16.5 GW of solar and 2.0 of wind, and the operator 18.6 and 2.7. EIA's batteries match the operator's
+        stand-alone ones, so what is missing seems to be the hybrid plants.
+        """
+        hours = self._hours("fuelsource", first, last)
+        if hours.empty:
+            raise SourceError("CAISO", "sent no generation data")
+        made = hours.drop(columns="Imports", errors="ignore").rename(columns=lambda name: FUELS.get(name, "OTH"))
+        rows = made.T.groupby(level=0).sum().T.melt(ignore_index=False, var_name="fuel_code", value_name="mwh")
+        used, unknown = self._hours("netdemand", first, last), float("nan")
+        rows["demand_mw"], rows["net_load_mw"] = used.get(DEMAND, unknown), used.get(NET, unknown)
+        rows["net_imports_mw"] = hours.get("Imports", unknown)
+        return fuels.table(rows.rename_axis("datetime").reset_index().assign(iso="caiso"), "CAISO, hourly averages")
 
     def demand(self, first: dt.datetime, last: dt.datetime) -> pd.Series:
         """
@@ -118,35 +140,45 @@ class CAISOClient(Source):
         operator's records count that too, and at noon it is a third of the whole: they had 29.6 GW on December 23,
         2026, when the state used 18.9.
         """
+        hours = self._hours("netdemand", first, last)
+        if hours.empty:
+            raise SourceError("CAISO", "sent no demand")
+        return hours[DEMAND]
+
+    def _hours(self, name: str, first: dt.datetime, last: dt.datetime) -> pd.DataFrame:
+        """Hourly averages of a 5-minute file between two UTC times, by the end of the hour."""
         tz = REGIONS["caiso"].tz
         begin, end = to_local(first, tz).date(), min(to_local(last, tz).date(), to_local(utc_now(), tz).date())
         days = [begin + dt.timedelta(days=n) for n in range((end - begin).days + 1)]
         with ThreadPoolExecutor(max_workers=6) as pool:
-            found = list(pool.map(self._demand_of_day, days))
-        if not any(len(day) for day in found):
-            raise SourceError("CAISO", "sent no demand")
-        hours = pd.concat(found).set_index("datetime")["mw"]
+            found = [hours for hours in pool.map(lambda day: self._hours_of_day(name, day), days) if len(hours)]
+        if not found:
+            return pd.DataFrame()
+        hours = pd.concat(found)
         return hours[~hours.index.duplicated()].sort_index()[pd.Timestamp(first) : pd.Timestamp(last)]
 
-    def _demand_of_day(self, day: dt.date) -> pd.DataFrame:
-        """Hourly averages of one local day. Empty if the file is missing, so that one bad day doesn't cost the rest."""
-        nothing = pd.DataFrame({"datetime": pd.Series(dtype="datetime64[ns]"), "mw": pd.Series(dtype=float)})
+    def _hours_of_day(self, name: str, day: dt.date) -> pd.DataFrame:
+        """The same for one local day. Empty if the file is missing, so that one bad day doesn't cost the rest."""
 
         def fetch() -> pd.DataFrame:
-            df = pd.read_csv(io.BytesIO(self._http.get(DEMAND_URL.format(day)).content))
-            df["mw"] = pd.to_numeric(df["Current demand"], errors="coerce")
-            df = df[df["mw"] > 0].drop_duplicates("Time")  # the hours to come are empty
+            df = self._outlook(f"history/{day:%Y%m%d}", name)
             # When the clocks go back, the file has the hour from 1 to 2 AM only once, and it is the first of the two
-            local = pd.to_datetime(f"{day:%Y-%m-%d} " + df["Time"])
-            utc = local.dt.tz_localize(REGIONS["caiso"].tz, ambiguous=[True] * len(df), nonexistent="shift_forward")
-            df["datetime"] = utc.dt.tz_convert("UTC").dt.tz_localize(None)
-            hours = df.dropna(subset=["datetime"]).groupby(df["datetime"].dt.floor("h"))["mw"].agg(["mean", "size"])
-            hours = hours[hours["size"] >= 10]["mean"]  # an hour has 12 readings, and one that isn't over has fewer
-            return pd.DataFrame({"datetime": hours.index + pd.Timedelta(hours=1), "mw": hours.to_numpy()})
+            local = pd.to_datetime(f"{day:%Y-%m-%d} " + df.index)
+            utc = local.tz_localize(REGIONS["caiso"].tz, ambiguous=[True] * len(df), nonexistent="shift_forward")
+            hours = df.groupby(utc.tz_convert("UTC").tz_localize(None).floor("h") + pd.Timedelta(hours=1))
+            return hours.mean()[hours.size() >= 10]  # an hour has 12 readings, and one that isn't over has fewer
 
         recent = (to_local(utc_now(), REGIONS["caiso"].tz).date() - day).days < 2
         try:
-            return (_day_cache if recent else _past_cache).get(day, readable(self.name, fetch))
+            return (_day_cache if recent else _past_cache).get((name, day), readable(self.name, fetch))
         except SourceError as error:
-            log.warning("Demand of %s: %s", day, error)
-            return nothing
+            log.warning("%s of %s: %s", name, day, error)
+            return pd.DataFrame()
+
+    def _outlook(self, folder: str, name: str) -> pd.DataFrame:
+        """One of the 5-minute files by clock time, without the lines that are empty or half filled."""
+        df = pd.read_csv(io.BytesIO(self._http.get(OUTLOOK_URL.format(folder, name)).content))
+        df = df.drop_duplicates("Time").set_index("Time").apply(pd.to_numeric, errors="coerce")
+        df = df.rename(columns=str.capitalize)  # "Natural Gas" was "Natural gas" in the first years
+        readings = df[df.columns.intersection([*FUELS, DEMAND])]
+        return df[readings.notna().all(axis=1) & (readings.sum(axis=1) > 0)]

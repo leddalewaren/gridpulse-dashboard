@@ -788,7 +788,9 @@ function drawHistory(chart, data, region) {
   const top = Math.max(...rows.map((row) => Object.values(row.parts).reduce((a, b) => a + Math.max(0, b), 0)));
   const digits = top < 10 ? 2 : 1;
   $("history-about").textContent = `GW by fuel, up to ${dayAndClock(rows.at(-1).t, region.tz)}`;
-  $("history-note").textContent = "EIA publishes hourly generation about a day late, so this chart stops there.";
+  $("history-note").textContent = data.history_source.startsWith("EIA")
+    ? "EIA publishes hourly generation about a day late, so this chart stops there."
+    : `Source: ${data.history_source}.`;
   $("history-legend").replaceChildren(legend(keys.map((k) => ({ ...k, box: true }))));
   stackChart(chart, { rows, keys, tz: region.tz, unit: "GW", digits });
   tables.history = {

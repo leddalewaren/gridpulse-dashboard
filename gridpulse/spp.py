@@ -83,4 +83,5 @@ class SPPClient(Source):
             when,
             [(FUELS.get(c, "OTH"), row[c]) for c in df.columns if c not in ("GMT MKT Interval", "BAA", "Load")],
             "SPP, 5-min",
+            demand=row.get("Load"),
         )

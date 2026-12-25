@@ -199,6 +199,15 @@ def test_a_note_instead_of_prices_from_california_is_a_failure(read):
         read("caiso prices", zipped("<OASISReport>No data returned</OASISReport>", "INVALID_REQUEST.xml"))
 
 
+def test_the_last_line_of_a_day_is_the_next_midnight(web, clock_at):
+    """The time 00:00 is there twice, and only the first one belongs to the day."""
+    clock_at("2026-12-25 05:28")
+    lines = sample("caiso_net_demand.csv").decode().splitlines()
+    assert lines[1].startswith("00:00,") and lines[-1].startswith("00:00,")
+    hours = california(web, "2026-12-23 09:00", "2026-12-23 09:00", d20261223="\n".join(lines))
+    assert hours.tolist() == [sum(float(line.split(",")[2]) for line in lines[1:13]) / 12]
+
+
 def test_new_york_writes_congestion_the_other_way_round(read):
     df = read("nyiso prices").set_index("zone")
     assert len(df) == 11 and set(df["datetime"]) == {T("2026-12-25 02:05")}
@@ -241,20 +250,65 @@ def test_the_rocky_mountains_are_a_market_of_their_own(read):
     assert len(prices.comparable(read("ercot prices"))) == len(read("ercot prices"))
 
 
-# ── Demand in California ─────────────────────────────────────────────────────
+# ── California hour by hour ──────────────────────────────────────────────────
 
 
 def california(web, first, last, **days):
     """Its demand between two UTC times, with the files of some days. All others are missing."""
     web.on("caiso.com/outlook/history", 404)
     for day, content in days.items():
-        web.on(f"history/{day[1:]}/demand.csv", content)
+        web.on(f"history/{day[1:]}/netdemand.csv", content)
     return CAISOClient().demand(T(first), T(last))
+
+
+@pytest.fixture
+def past(web, clock_at):
+    """California's generation on December 23, 2026, from noon to 6 PM. The file has the hours from 1 and from 5 PM."""
+
+    def ask(fuel=None, demand=None):
+        clock_at("2026-12-25 05:28")
+        web.on("caiso.com/outlook/history", 404)
+        web.on("history/20261223/fuelsource.csv", sample("caiso_fuel_day.csv") if fuel is None else fuel)
+        web.on("history/20261223/netdemand.csv", sample("caiso_net_demand.csv") if demand is None else demand)
+        Cache.clear_all()
+        return CAISOClient().generation_history(T("2026-12-23 20:00"), T("2026-12-24 02:00"))
+
+    return ask
+
+
+def test_californias_generation_by_hour_is_the_operators_own(past):
+    df = past()
+    assert list(df.columns) == fuels.COLUMNS and set(df["source"]) == {"CAISO, hourly averages"}
+    mw = df.pivot(index="datetime", columns="fuel_code", values="mwh").round()
+    assert mw.index.tolist() == [T("2026-12-23 22:00"), T("2026-12-24 02:00")]  # the end of each hour
+    # EIA had 16,534 MW of solar and 1,989 of wind in the first hour, and 6,305 MW out of batteries in the second.
+    # The operator's page about batteries, which is another file, has these -12,301 and 7,226
+    assert mw["SUN"].iloc[0] == 18610 and mw["WND"].tolist() == [2749, 3433] and mw["BAT"].tolist() == [-12301, 7226]
+    assert mw[["SHY", "LHY"]].iloc[0].tolist() == [128, 601]
+    first = df[df["datetime"] == T("2026-12-23 22:00")]
+    # The operator's net demand. Demand minus the wind and solar above would be -2,019
+    assert first[fuels.BESIDE].round().drop_duplicates().values.tolist() == [[19340, -350, 840]]
+
+
+def test_the_first_years_wrote_the_names_of_fuels_differently(past):
+    old = sample("caiso_fuel_day.csv").replace(b"Natural Gas", b"Natural gas").replace(b"Large Hydro", b"Large hydro")
+    pd.testing.assert_frame_equal(past(old), past())
+
+
+def test_californias_hours_need_no_demand_and_no_imports(past):
+    lines = [line.split(b",") for line in sample("caiso_fuel_day.csv").splitlines()]
+    without_imports = b"\n".join(b",".join(line[:12]) for line in lines)
+    df = past(without_imports, demand=503)
+    assert df["mwh"].notna().all() and df[fuels.BESIDE].isna().all(axis=None)
+    twenty = b"\n".join(sample("caiso_fuel_day.csv").splitlines()[:21])  # 8 of the 12 readings of the second hour
+    assert past(twenty)["datetime"].unique().tolist() == [T("2026-12-23 22:00")]
+    with pytest.raises(SourceError, match="CAISO sent no generation data"):
+        past(503)
 
 
 def test_californias_demand_leaves_out_what_the_batteries_take(web, clock_at):
     clock_at("2026-12-25 05:28")
-    hours = california(web, "2026-12-23 09:00", "2026-12-24 08:00", d20261223=sample("caiso_demand.csv"))
+    hours = california(web, "2026-12-23 09:00", "2026-12-24 08:00", d20261223=sample("caiso_net_demand.csv"))
     assert len(hours) == 24 and hours.index.is_monotonic_increasing
     # EIA had 22,881 MW from 3 to 4 AM, nearly the same, and 29,590 from noon to 1 PM, with 10,700 MW of charging
     assert round(hours[T("2026-12-23 12:00")]) == 22690 and round(hours[T("2026-12-23 21:00")]) == 18890
@@ -262,14 +316,14 @@ def test_californias_demand_leaves_out_what_the_batteries_take(web, clock_at):
 
 def test_an_hour_counts_once_it_is_over(web, clock_at):
     clock_at("2026-12-23 14:20")  # 6:20 AM there
-    until_six_twenty = b"\n".join(sample("caiso_demand.csv").splitlines()[: 1 + 6 * 12 + 4])
+    until_six_twenty = b"\n".join(sample("caiso_net_demand.csv").splitlines()[: 1 + 6 * 12 + 4])
     hours = california(web, "2026-12-23 09:00", "2026-12-23 14:20", d20261223=until_six_twenty)
     assert len(hours) == 6 and hours.index[-1] == T("2026-12-23 14:00")
 
 
 def test_a_missing_day_costs_only_that_day(web, clock_at):
     clock_at("2026-12-25 05:28")
-    hours = california(web, "2026-12-22 09:00", "2026-12-25 05:00", d20261223=sample("caiso_demand.csv"))
+    hours = california(web, "2026-12-22 09:00", "2026-12-25 05:00", d20261223=sample("caiso_net_demand.csv"))
     assert len(hours) == 24
     Cache.clear_all()
     with pytest.raises(SourceError, match="CAISO sent no demand"):
@@ -280,9 +334,9 @@ def test_a_missing_day_costs_only_that_day(web, clock_at):
 def test_californias_demand_on_the_days_the_clocks_change(web, clock_at, day, hours, missing):
     """The file always has 24 hours. In fall it lacks the second hour from 1 to 2 AM, and in spring one is empty."""
     clock_at("2026-12-25 05:28")
-    lines = sample("caiso_demand.csv").decode().splitlines()
+    lines = sample("caiso_net_demand.csv").decode().splitlines()
     if hours == 23:
-        lines = [line if not line.startswith("02:") else line[:5] + ",,,," for line in lines]
+        lines = [line if not line.startswith("02:") else line[:5] + ",,,,," for line in lines]
     found = california(web, f"{day} 00:00", f"{T(day) + pd.Timedelta(hours=33)}", **{f"d{day}": "\n".join(lines)})
     assert len(found) == hours and found.index.is_unique
     assert missing is None or T(missing) not in found.index
@@ -330,6 +384,85 @@ def test_generation_fits_the_demand_the_operator_gives_for_the_same_minute(read)
     now = BPAClient().latest()
     assert (now["Load"], now["Interchange"]) == (8847, 2203)  # a positive number flows out to the neighbours
     assert made == pytest.approx(now["Load"] + now["Interchange"], rel=0.01)
+
+
+TEXAS = {"2026-12-25 04:40:00-0600": {"Natural Gas": {"gen": 26365.7}, "Wind": {"gen": 21862.0}, "Solar": {"gen": 0.7}}}
+MIDWEST = [{"CATEGORY": name, "ACT": mw} for name, mw in (("Coal", "17650"), ("Wind", "17908"), ("Imports", "4945"))]
+
+
+@pytest.mark.parametrize(
+    "name, answer, now, demand, right",
+    [
+        (
+            "caiso generation",
+            None,
+            None,
+            # The later lines are empty until their time comes. 26,528 minus 4,370 of wind would be 22,158
+            b"Time,Current demand,Net demand\n17:45,26592,22304\n17:50,26528,22238\n17:55,26473,22201\n18:05,,",
+            [26528, 22238, 2158],
+        ),
+        (
+            "ercot generation",
+            {"data": {"2026-12-25": TEXAS}},
+            "2026-12-25 10:43",
+            {
+                "data": [
+                    {"timestamp": "2026-12-25 04:35:00-0600", "demand": 59898, "forecast": 0},
+                    {"timestamp": "2026-12-25 04:40:00-0600", "demand": 60018, "forecast": 0},
+                    {"timestamp": "2026-12-25 04:45:00-0600", "demand": 60093, "forecast": 1},
+                ]
+            },
+            [60018, 38155.3, None],
+        ),
+        (
+            "miso generation",
+            {"RefId": "25-Dec-2026 - Interval 06:00 EST", "Fuel": {"Type": MIDWEST}},
+            "2026-12-25 11:01",
+            {
+                "LoadInfo": {
+                    "RefId": "25-Dec-2026 - Interval 06:00 EST",
+                    "FiveMinTotalLoad": [
+                        {"Load": {"Time": "05:55", "Value": "78358"}},
+                        {"Load": {"Time": "06:00", "Value": "78379"}},
+                    ],
+                }
+            },
+            [78379, 60471, 4945],
+        ),
+        ("spp generation", None, None, None, [37588.5, 19494.6, None]),  # its demand is in the same line
+        ("bpa generation", None, None, None, [8847, 7093, -2203]),  # and so are Bonneville's exports
+        ("nyiso generation", None, None, None, [None, None, None]),
+    ],
+)
+def test_demand_and_imports_are_from_the_minute_of_the_generation(read, web, name, answer, now, demand, right):
+    files = {"caiso": "current/netdemand", "ercot": "supply-demand", "miso": "RealTimeTotalLoad"}
+    if demand:
+        web.on(files[name.split()[0]], demand)
+    sums = fuels.shares(read(name, answer, now)).iloc[0]
+    assert [None if pd.isna(sums[x]) else round(sums[x], 1) for x in fuels.BESIDE] == right
+
+
+def test_without_a_reading_from_the_same_minute_there_is_no_demand(read, web):
+    midnight = b"\n".join(sample("caiso_fuel.csv").splitlines()[:2])  # today's file, with its first line only
+    yesterdays = b"Time,Current demand,Net demand\n00:00,24673,21162\n23:45,1,1\n23:50,1,1\n23:55,1,1\n00:00,,"
+    web.on("current/netdemand", yesterdays)
+    assert read("caiso generation", midnight, "2026-12-25 08:04")["demand_mw"].isna().all()
+    # MISO's demand can come out five minutes after its generation, which is from 20:55 here
+    late = {
+        "RefId": "24-Dec-2026 - Interval 20:50 EST",
+        "FiveMinTotalLoad": [{"Load": {"Time": "20:50", "Value": "1"}}],
+    }
+    web.on("RealTimeTotalLoad", {"LoadInfo": late})
+    assert read("miso generation")["demand_mw"].isna().all()
+
+
+@pytest.mark.parametrize("trouble", [503, b"<html>We are down</html>", b'{"new": "layout"}'])
+def test_generation_does_without_a_demand_file_that_fails(read, web, trouble):
+    for part in ("current/netdemand", "supply-demand", "RealTimeTotalLoad"):
+        web.on(part, trouble)
+    for name in ("caiso generation", "ercot generation", "miso generation"):
+        df = read(name)
+        assert df["mwh"].notna().all() and df["demand_mw"].isna().all()
 
 
 def test_a_battery_that_charges_is_not_less_generation(read):
