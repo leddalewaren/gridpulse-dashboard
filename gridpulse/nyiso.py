@@ -1,112 +1,98 @@
-"""NYISO public CSV client — free, no auth required."""
+"""New York ISO: 5-minute prices for the 11 load zones and 5-minute generation. No key needed.
 
+Files: https://mis.nyiso.com/public/
+"""
+
+from __future__ import annotations
+
+import datetime as dt
 import io
-from datetime import datetime, timedelta, timezone
-from typing import Optional
 
 import pandas as pd
 
-from ._http import RetryClient
+from . import fuels, prices
+from ._cache import Cache
+from ._http import Source, SourceError, readable
+from ._time import to_local, to_utc, utc_now
+from .regions import REGIONS
 
-MIS_BASE = "http://mis.nyiso.com/public/csv"
+PRICES_URL = "https://mis.nyiso.com/public/realtime/realtime_zone_lbmp.csv"
+FUEL_URL = "https://mis.nyiso.com/public/csv/rtfuelmix/{day}rtfuelmix.csv"
+
+# The file also has four outside areas (Hydro-Quebec, New England, Ontario, PJM), which are not New York
+ZONES = {
+    "WEST": "West (Buffalo)",
+    "GENESE": "Genesee (Rochester)",
+    "CENTRL": "Central (Syracuse)",
+    "NORTH": "North (Plattsburgh)",
+    "MHK VL": "Mohawk Valley (Utica)",
+    "CAPITL": "Capital (Albany)",
+    "HUD VL": "Hudson Valley",
+    "MILLWD": "Millwood",
+    "DUNWOD": "Dunwoodie (Yonkers)",
+    "N.Y.C.": "New York City",
+    "LONGIL": "Long Island",
+}
+
+FUELS = {
+    "Dual Fuel": "NG",  # plants that can burn gas or oil. They run on gas unless it is scarce
+    "Natural Gas": "NG",
+    "Nuclear": "NUC",
+    "Other Fossil Fuels": "OIL",  # New York's last coal plant closed in 2020
+    "Other Renewables": "REN",
+    "Wind": "WND",
+    "Hydro": "WAT",
+}
+
+_prices_cache = Cache(ttl=60)
+_generation_cache = Cache(ttl=120)
 
 
-class NYISOClient:
-    """Downloads NYISO public market data files."""
+class NYISOClient(Source):
+    name = "NYISO"
 
-    def __init__(self):
-        self._http = RetryClient(
-            timeout=30,
-            headers={"User-Agent": "GridPulse/0.1 (grid intelligence research)"},
+    def prices(self) -> pd.DataFrame:
+        return _prices_cache.get("rt", readable(self.name, self._prices))
+
+    def _prices(self) -> pd.DataFrame:
+        df = pd.read_csv(io.BytesIO(self._http.get(PRICES_URL).content))
+        df.columns = ["time", "name", "id", "lmp", "loss", "congestion"]
+        df = df[df["name"].isin(list(ZONES))]
+        out = pd.DataFrame(
+            {
+                "datetime": to_utc(df["time"], REGIONS["nyiso"].tz),
+                "zone": df["name"].map(ZONES),
+                "lmp": df["lmp"],
+                "loss": df["loss"],
+                # New York writes congestion with the opposite sign: minus means it makes power dearer
+                "congestion": -df["congestion"],
+                "energy": df["lmp"] - df["loss"] + df["congestion"],
+            }
         )
+        return prices.table(out, "nyiso", "real-time, 5-min")
 
-    def _today_str(self) -> str:
-        return datetime.now(timezone.utc).strftime("%Y%m%d")
+    def generation(self) -> pd.DataFrame:
+        return _generation_cache.get("now", readable(self.name, self._generation))
 
-    def fuel_mix(self, date: Optional[str] = None) -> pd.DataFrame:
-        """
-        Real-time fuel mix from NYISO.
-        date: YYYYMMDD string (defaults to today)
-
-        Returns columns: datetime, fuel, mw, is_renewable, iso
-        """
-        d = date or self._today_str()
-        url = f"{MIS_BASE}/rtfuelmix/{d}rtfuelmix.csv"
-        try:
-            resp = self._http.get(url)
-            df = pd.read_csv(io.BytesIO(resp.content))
-        except Exception:
-            # Try yesterday if today's file isn't posted yet
-            yesterday = (datetime.now(timezone.utc) - timedelta(days=1)).strftime("%Y%m%d")
-            url = f"{MIS_BASE}/rtfuelmix/{yesterday}rtfuelmix.csv"
+    def _generation(self) -> pd.DataFrame:
+        today = to_local(utc_now(), REGIONS["nyiso"].tz)
+        for day in (today, today - dt.timedelta(days=1)):  # just after midnight, today's file isn't there yet
             try:
-                resp = self._http.get(url)
-                df = pd.read_csv(io.BytesIO(resp.content))
-            except Exception:
-                return pd.DataFrame()
-
-        df.columns = [c.strip() for c in df.columns]
-        time_col = next((c for c in df.columns if "TIME" in c.upper() or "STAMP" in c.upper()), None)
-        fuel_col = next((c for c in df.columns if "FUEL" in c.upper() or "CATEGORY" in c.upper()), None)
-        mw_col = next((c for c in df.columns if c.upper() in ("GEN MW", "GENMW", "MW", "VALUE")), None)
-
-        if not all([time_col, fuel_col, mw_col]):
-            return df
-
-        RENEWABLE_NYISO = {"Wind", "Hydro", "Other Renewables", "Solar"}
-
-        out = pd.DataFrame()
-        out["datetime"] = pd.to_datetime(df[time_col], errors="coerce")
-        out["fuel"] = df[fuel_col].str.strip()
-        out["mw"] = pd.to_numeric(df[mw_col], errors="coerce").fillna(0)
-        out["is_renewable"] = out["fuel"].isin(RENEWABLE_NYISO)
-        out["iso"] = "nyiso"
-
-        return out.dropna(subset=["datetime"]).sort_values("datetime", ascending=False).reset_index(drop=True)
-
-    def lmp(self, date: Optional[str] = None, market: str = "dam") -> pd.DataFrame:
-        """
-        Day-ahead or real-time zonal LBMPs.
-        market: 'dam' (day-ahead) or 'rt' (real-time)
-
-        Returns columns: datetime, zone, lmp, iso
-        """
-        d = date or self._today_str()
-        prefix = "damlbmp" if market == "dam" else "rtlbmp"
-        url = f"{MIS_BASE}/{prefix}/{d}{prefix}_zone.csv"
-        try:
-            resp = self._http.get(url)
-            df = pd.read_csv(io.BytesIO(resp.content))
-        except Exception:
-            yesterday = (datetime.now(timezone.utc) - timedelta(days=1)).strftime("%Y%m%d")
-            url = f"{MIS_BASE}/{prefix}/{yesterday}{prefix}_zone.csv"
-            try:
-                resp = self._http.get(url)
-                df = pd.read_csv(io.BytesIO(resp.content))
-            except Exception:
-                return pd.DataFrame()
-
-        df.columns = [c.strip() for c in df.columns]
-        time_col = next((c for c in df.columns if "TIME" in c.upper() or "STAMP" in c.upper()), None)
-        zone_col = next((c for c in df.columns if "ZONE" in c.upper() or "NAME" in c.upper() or "PTI" in c.upper()), None)
-        lmp_col = next((c for c in df.columns if "LBMP" in c.upper() or "LMP" in c.upper()), None)
-
-        if not all([time_col, zone_col, lmp_col]):
-            return df
-
-        out = pd.DataFrame()
-        out["datetime"] = pd.to_datetime(df[time_col], errors="coerce")
-        out["zone"] = df[zone_col].str.strip()
-        out["lmp"] = pd.to_numeric(df[lmp_col], errors="coerce")
-        out["iso"] = "nyiso"
-
-        return out.dropna(subset=["datetime", "lmp"]).sort_values("datetime", ascending=False).reset_index(drop=True)
-
-    def close(self):
-        self._http.close()
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *args):
-        self.close()
+                df = pd.read_csv(io.BytesIO(self._http.get(FUEL_URL.format(day=f"{day:%Y%m%d}")).content))
+            except SourceError as error:
+                if error.status != 404:
+                    raise
+                continue
+            if not df.empty:
+                break
+        else:
+            raise SourceError("NYISO", "has no generation file for today")
+        # The zone column says EST or EDT, which settles the hour that happens twice in autumn
+        ahead = df["Time Zone"].map({"EST": 5, "EDT": 4})
+        df["when"] = pd.to_datetime(df["Time Stamp"]) + pd.to_timedelta(ahead, unit="h")
+        fuels_at = df.dropna(subset=["Gen MW"]).groupby("when")["Fuel Category"].nunique()
+        last = df[df["when"] == fuels_at[fuels_at == fuels_at.max()].index.max()]  # the last time that is complete
+        megawatts = [
+            (FUELS.get(fuel, "OTH"), mw) for fuel, mw in zip(last["Fuel Category"], last["Gen MW"], strict=True)
+        ]
+        return fuels.reading("nyiso", last["when"].iloc[0], megawatts, "NYISO, 5-min")

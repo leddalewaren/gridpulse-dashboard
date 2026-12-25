@@ -1,537 +1,559 @@
-﻿"""EIA Open Data API v2 client — primary data source for all US ISOs."""
+"""EIA Open Data API v2 client: hourly demand, generation and exchange for every region, and state prices.
 
-import time
+Four habits of this source shape the code:
+- It never returns more than 5,000 rows at once, so long questions are read page by page.
+- It runs late, and by a different amount for each region and table. Demand is usually 1 to 3 hours old,
+  generation by fuel about a day. So "the last 48 hours" means the last 48 hours a region has published.
+- Where a reading is missing, it fills in something else, and doesn't say so. See `_stand_ins` and `_filler`.
+- In California it counts what batteries take in as demand. See `EIAClient._corrected`.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import logging
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
+
+import numpy as np
 import pandas as pd
-from typing import Optional
-from ._http import RetryClient
 
-# ── Module-level response caches ────────────────────────────────────────────
-# EIA API round-trip: fuel_mix ~11s, load ~8s, _load_all_bas (grid_stress) ~37s.
-# Cache results for 5 minutes — data updates hourly so this is safe.
-_CACHE_TTL = 300  # 5 minutes
-
-_fuel_mix_cache: dict = {}          # key (iso, hours, start, end) → {df, ts}
-_load_cache: dict = {}              # key (iso, hours, start, end) → {df, ts}
-_load_all_bas_cache: dict = {"df": None, "ts": 0.0}  # no-key, always all BAs
+from . import fuels
+from ._cache import Cache
+from ._http import Source, SourceError, readable
+from ._time import to_local, utc_now
+from ._together import together
+from .regions import EVERYWHERE, LOWER_48, MAIN, REGIONS, BadQuestion, demand_level, region_key
 
 EIA_BASE = "https://api.eia.gov/v2"
+PAGE = 5000  # EIA's limit for one answer
+MAX_ROWS = 60_000  # for one question. Two months of demand in all regions fit in
+MAX_HOURS = 24 * 62
+RECENT = 72  # hours of demand that are always fetched for all regions at once
+IMPOSSIBLE = 1.3  # demand above 1.3 times the region's record is a bad reading, not a peak
 
-ISO_CODES: dict[str, str] = {
-    # Major ISOs
-    "caiso": "CISO",
-    "ercot": "ERCO",
-    "miso": "MISO",
-    "pjm": "PJM",
-    "nyiso": "NYIS",
-    "isone": "ISNE",
-    "spp": "SWPP",
-    "bpa": "BPAT",
-    # Southeast — real-time EIA balancing authorities
-    "soco": "SOCO",   # Southern Company (AL, GA, MS)
-    "tva": "TVA",     # Tennessee Valley Authority
-    "duk": "DUK",     # Duke Energy Carolinas (NC, SC)
-    "fpl": "FPL",     # Florida Power & Light (largest FL BA)
-    "fpc": "FPC",     # Duke Energy Florida
-    # WECC non-CAISO/BPA — individual balancing authorities
-    "azps": "AZPS",   # Arizona Public Service (largest AZ BA)
-    "nevp": "NEVP",   # NV Energy (Nevada)
-    "pace": "PACE",   # PacifiCorp East (UT, WY, ID)
-    "psco": "PSCO",   # Xcel Energy Colorado
-    "nwmt": "NWMT",   # NorthWestern Energy (Montana)
-}
+# PJM labels the hours of its forecast by their start, and everyone else by their end. EIA passes this on as
+# it is. Compared over the year to December 2026, PJM's forecast is 3.4% off as published and 2.5% off one hour
+# later, and later was better in each of the 13 months. No other region that can be compared shows this.
+LABELLED_BY_START = ("pjm",)
 
-ISO_NAMES: dict[str, str] = {
-    "caiso": "California ISO",
-    "ercot": "ERCOT (Texas)",
-    "miso": "MISO (Midwest)",
-    "pjm": "PJM (Mid-Atlantic)",
-    "nyiso": "New York ISO",
-    "isone": "ISO New England",
-    "spp": "Southwest Power Pool",
-    "bpa": "Bonneville Power Admin",
-    "soco": "Southern Company (SE)",
-    "tva": "Tennessee Valley Auth.",
-    "duk": "Duke Energy Carolinas",
-    "fpl": "FPL (Florida)",
-    "fpc": "Duke Energy Florida",
-    "azps": "APS (Arizona)",
-    "nevp": "NV Energy (Nevada)",
-    "pace": "PacifiCorp East (UT/WY)",
-    "psco": "Xcel Energy (Colorado)",
-    "nwmt": "NorthWestern (Montana)",
-}
+# What EIA calls "Other" is something definite in two regions. In California it is batteries: 6,305 MW in the hour
+# to 6 PM on December 23, 2026, when CAISO had 7,226 MW of batteries and no other. In New England it is wood, waste
+# and landfill gas, by comparison with EIA's survey of power plants from June to October 2026.
+OTHER_IS = {"caiso": "BAT", "isone": "BIO"}
 
-FUEL_LABELS: dict[str, str] = {
-    "COL": "Coal",
-    "NG": "Natural Gas",
-    "NUC": "Nuclear",
-    "OIL": "Oil",
-    "OTH": "Other",
-    "SUN": "Solar",
-    "WAT": "Hydro",
-    "WND": "Wind",
-    "GEO": "Geothermal",
-    "BIO": "Biomass",
-    "PS": "Pumped Storage",
-    "UNK": "Unknown",
-}
+# Demand as a share of the operator's forecast where the two are far apart, because they don't cover the same area.
+# The median of the year to December 2026.
+SHARE_OF_FORECAST = {"fpc": 1.31, "psco": 1.27, "spp": 0.91}
 
-RENEWABLE_FUELS = {"SUN", "WND", "WAT", "GEO", "BIO"}
+ISO_CODES: dict[str, str] = {key: region.eia for key, region in EVERYWHERE.items()}
+_LIMIT_MW = {key: region.record_mw * IMPOSSIBLE for key, region in EVERYWHERE.items()}
+DEMAND, FORECAST = "Demand", "Day-ahead demand forecast"  # what EIA calls them
+HOUR = pd.Timedelta(hours=1)
+_KEY_OF = {code: key for key, code in ISO_CODES.items()}
 
-# Reference summer peak capacity (MW) — NERC 2024 Summer Reliability Assessment
-ISO_PEAK_MW: dict[str, float] = {
-    # Major ISOs
-    "caiso":  52_000,
-    "ercot":  85_000,
-    "pjm":   165_000,
-    "miso":  125_000,
-    "nyiso":  33_000,
-    "isone":  28_000,
-    "spp":    55_000,
-    "bpa":    20_000,
-    # Southeast BAs
-    "soco":   42_000,
-    "tva":    37_000,
-    "duk":    20_000,
-    "fpl":    28_000,
-    "fpc":    12_000,
-    # WECC BAs
-    "azps":    8_000,
-    "nevp":    7_000,
-    "pace":    9_000,
-    "psco":   10_000,
-    "nwmt":    3_000,
-}
-
-_INV_CODES = {v: k for k, v in ISO_CODES.items()}
+_fuel_mix_cache = Cache(ttl=300)
+_load_cache = Cache(ttl=300)
+_interchange_cache = Cache(ttl=300)
+_history_cache = Cache(ttl=1800, keep=12 * 3600)
+_retail_cache = Cache(ttl=6 * 3600, keep=7 * 86400)  # a monthly table
+log = logging.getLogger("gridpulse")
 
 
-class EIAClient:
-    """Wraps the EIA v2 electricity/rto endpoints."""
+def _three_in_a_row(values: pd.DataFrame) -> pd.DataFrame:
+    """Where a column has the same value for three hours or more."""
+    return values.apply(lambda v: v.groupby((v != v.shift()).cumsum()).transform("size") >= 3)
 
-    def __init__(self, api_key: str):
-        self.api_key = api_key
-        # EIA API responses take 10-40s for large queries.
-        # timeout=30 caused every call to time out → 3 retries → 96s total.
-        # 60s lets normal responses land without retrying.
-        self._http = RetryClient(timeout=60)
+
+def _alone(mw: pd.DataFrame) -> pd.DataFrame:
+    """
+    Single hours a third above or below the hours beside them. The Tennessee Valley once "jumped" from 17,594 to
+    44,377 MW and back.
+    """
+    before, after = mw.shift(1), mw.shift(-1)
+    return (mw > 1.35 * np.fmax(before, after)) | (mw < np.fmin(before, after) / 1.35)
+
+
+def _possible(mw: pd.DataFrame) -> pd.DataFrame:
+    """
+    Without zeros, numbers far above any record, and less than half of what is usual in that region in those days.
+    Arizona Public Service once "fell" from 4,818 to 1,705 MW within an hour. No region's demand halves on its own.
+    """
+    mw = mw.where((mw > 0) & (mw <= [_LIMIT_MW[key] for key in mw]))
+    return mw.where(mw >= mw.rolling(168, 1, center=True).median() / 2)
+
+
+def _stand_ins(mw: pd.DataFrame, forecast: pd.DataFrame) -> pd.DataFrame:
+    """
+    Hours in which EIA shows something else as demand until the reading arrives, 15 minutes to two hours later:
+
+    - The operator's forecast. The Great Plains once "fell" from 45,435 to 37,534 MW that way.
+    - In the hours after midnight, when the new forecast isn't out: the hour before, or the same hour of the day
+      before. On Christmas 2026 the Midwest had 80,518 MW twice and then 73,748, and used 79,030 and 77,648.
+
+    A reading can also hit the forecast by chance, in Montana every third day. It counts as one if it isn't among
+    the newest six, if the hours beside it are different from their forecasts, and if it fits them within 3%.
+    """
+    before, after = mw.shift(1), mw.shift(-1)
+    newest = mw.notna()[::-1].cumsum()[::-1] <= 6
+    fits = (mw / ((before + after) / 2) - 1).abs() <= 0.03
+    by_chance = fits & ~newest & ~before.eq(forecast.shift(1)) & ~after.eq(forecast.shift(-1))
+    return (mw.eq(forecast) & ~by_chance) | (newest & (mw.eq(before) | mw.eq(mw.shift(24))))
+
+
+def _filler(mw: pd.DataFrame) -> pd.DataFrame:
+    """
+    Which hours of demand EIA has made up:
+
+    - Three hours or more with the same number. In March 2026 the Great Plains stood at 32,864 MW for eleven days.
+    - Three hours or more on a straight line between two readings.
+    - Three hours or more that repeat the day before.
+    - Single hours that are far from the ones beside them.
+    """
+    line = (mw.shift(1) - 2 * mw + mw.shift(-1)).abs() <= 1
+    copied = mw.eq(mw.shift(24))
+    return _three_in_a_row(mw) | (line & _three_in_a_row(line)) | (copied & _three_in_a_row(copied)) | _alone(mw)
+
+
+def _best_guess(mw: pd.DataFrame, forecast: pd.DataFrame) -> pd.DataFrame:
+    """
+    Demand where a reading is missing, for the total of the Lower 48. The first of these that is there:
+
+    - The middle between the hours beside it.
+    - The operator's forecast, put right by how far it was off in the last hours, or by how far it usually is off.
+    - The same hour of the last day that has a reading, put right in the same way.
+    """
+    guess = (mw.shift(1) + mw.shift(-1)) / 2
+    last_day = mw.groupby(mw.index.hour).ffill().shift(24)
+    for pattern, usual in ((forecast, SHARE_OF_FORECAST), (last_day, {})):
+        share = mw / pattern
+        share = share.ffill(limit=6).fillna(share.median()).fillna(usual).fillna(1)
+        guess = guess.fillna(pattern * share)
+    return guess
+
+
+def _real_generation(df: pd.DataFrame) -> pd.DataFrame:
+    """
+    Generation without the hours that aren't readings:
+
+    - Every fuel repeats the hour before, or the same hour of the day before. EIA fills missing hours and days in
+      that way. From June 2 to 8, 2026, PJM had the numbers of June 1 every day.
+    - All fuels together are nothing, or far from the hours beside. New England once "fell" from 13,695 MW to 0.
+    """
+    kept = []
+    for _, rows in df.groupby("iso"):
+        mw = rows.pivot(index="datetime", columns="fueltype", values="value").asfreq("h")
+        total = mw.sum(axis=1, min_count=1)
+        as_before, as_yesterday = (
+            total.notna() & (mw.eq(past) | (mw.isna() & past.isna())).all(axis=1)
+            for past in (mw.shift(1), mw.shift(24))
+        )
+        mix = (~as_before).cumsum()  # one number for all hours in a row that have the same mix
+        frozen = mix.groupby(mix).transform("size") >= 3  # in a longer run the first hour isn't a reading either
+        made_up = as_before | as_yesterday | frozen | (total <= 0) | _alone(total.to_frame())[0]
+        kept.append(rows[~rows["datetime"].isin(mw.index[made_up])])
+    return pd.concat(kept) if kept else df
+
+
+class EIAClient(Source):
+    """Wraps the EIA v2 electricity endpoints."""
+
+    name = "EIA"
+
+    def __init__(self, api_key: str, california: Callable[[dt.datetime, dt.datetime], pd.Series] | None = None):
+        """
+        `california` gives that state's hourly demand between two times: `CAISOClient().demand`. Without it, demand
+        in California and in the Lower 48 is what EIA says.
+        """
+        # The key travels as a header. In the address it would show up in logs and error messages.
+        super().__init__(timeout=20, headers={"X-Api-Key": api_key})
+        self._california = california
+
+    # ── Asking ────────────────────────────────────────────────────────────
 
     def _get(self, endpoint: str, params: dict) -> dict:
-        params = {**params, "api_key": self.api_key}
-        return self._http.get(f"{EIA_BASE}{endpoint}", params=params).json()
+        try:
+            return readable(self.name, lambda: self._http.get(f"{EIA_BASE}{endpoint}", params=params).json())()
+        except SourceError as error:
+            if error.status == 403:
+                raise SourceError("EIA", "refused the request. Check EIA_API_KEY in .env", 403) from None
+            raise
 
-    def _iso_params(self, iso: str) -> dict:
-        if iso == "all":
-            return {f"facets[respondent][{i}]": code for i, code in enumerate(ISO_CODES.values())}
-        code = ISO_CODES.get(iso.lower())
-        if not code:
-            raise ValueError(f"Unknown ISO '{iso}'. Valid: {list(ISO_CODES)}")
-        return {"facets[respondent][0]": code}
+    def _rows(self, endpoint: str, params: dict) -> pd.DataFrame:
+        """Every row of a question, page by page."""
+
+        def page(offset: int) -> dict:
+            return self._get(endpoint, {**params, "length": PAGE, "offset": offset}).get("response", {})
+
+        first = page(0)
+        rows, total = list(first.get("data", [])), int(first.get("total") or 0)
+        if total > MAX_ROWS:
+            raise BadQuestion(f"EIA has {total:,} rows for that. Ask for less time or for one region")
+        offsets = range(PAGE, total, PAGE)
+        if offsets:
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                for more in pool.map(page, offsets):
+                    rows += more.get("data", [])
+        return pd.DataFrame(rows).drop_duplicates() if rows else pd.DataFrame()
+
+    def _hourly(
+        self, endpoint: str, regions: list[str], facet: str, start: str, end: str | None, extra: dict | None = None
+    ) -> pd.DataFrame:
+        """Rows with datetime, iso, value and `facet`. Missing readings are left out, never turned into 0."""
+        params = {
+            "frequency": "hourly",
+            "data[0]": "value",
+            "start": start,
+            **({"end": end} if end else {}),
+            **{f"facets[respondent][{i}]": ISO_CODES[key] for i, key in enumerate(regions)},
+            # A full sort order, so that no row is skipped or repeated between two pages
+            "sort[0][column]": "period",
+            "sort[0][direction]": "desc",
+            "sort[1][column]": "respondent",
+            "sort[1][direction]": "asc",
+            "sort[2][column]": facet,
+            "sort[2][direction]": "asc",
+            **(extra or {}),
+        }
+        raw = self._rows(endpoint, params)
+        if raw.empty:  # with the right types, or joining it to another table would turn its numbers into objects
+            types = {"datetime": "datetime64[ns]", "iso": str, "value": float, facet: str}
+            return pd.DataFrame({name: pd.Series(dtype=kind) for name, kind in types.items()})
+        out = pd.DataFrame(
+            {
+                "datetime": pd.to_datetime(raw["period"]),
+                "iso": raw["respondent"].map(_KEY_OF),
+                "value": pd.to_numeric(raw["value"], errors="coerce").astype(float),
+                facet: raw["type-name" if facet == "type" else facet],
+            }
+        )
+        # A number that is corrected while the pages are read can come twice
+        return out.dropna().drop_duplicates(["datetime", "iso", facet]).reset_index(drop=True)
+
+    def _latest(
+        self,
+        fetch,
+        regions: list[str],
+        hours: int,
+        start: str | None,
+        end: str | None,
+        usual_lag: int,
+        counts,
+        never_late: tuple[str, ...] = (),
+    ) -> pd.DataFrame:
+        """The last `hours` hours each region has published up to `end`, or everything from `start` if that is given.
+
+        `counts` says which rows are readings, because demand tables also hold forecasts for later hours.
+        """
+        last = pd.Timestamp(end or utc_now())
+        if start:
+            if pd.Timestamp(start) > last:
+                raise BadQuestion("The start has to be before the end, and not in the future")
+            return fetch(regions, start, end)
+        ask = lambda which, lag: fetch(which, f"{last - dt.timedelta(hours=hours + lag):%Y-%m-%dT%H}", end)
+        df = ask(regions, usual_lag)
+        late = [key for key in regions if key not in {*df.loc[counts(df), "iso"], *never_late}]
+        if late:  # some regions fall days behind now and then
+            df = pd.concat([df[~df["iso"].isin(late)], ask(late, 240)], ignore_index=True)
+        return df if df.empty else self._last_hours(df, counts(df), hours)
+
+    @staticmethod
+    def _last_hours(df: pd.DataFrame, readings: pd.Series, hours: int) -> pd.DataFrame:
+        newest = df["datetime"].where(readings).groupby(df["iso"]).transform("max")
+        return df[df["datetime"] > newest - pd.Timedelta(hours=hours)]
+
+    # ── Demand ────────────────────────────────────────────────────────────
+
+    def load(self, iso: str = "all", start: str | None = None, end: str | None = None, hours: int = 48) -> pd.DataFrame:
+        """
+        Hourly demand, and each operator's own day-ahead forecast of it. `iso` is a region, "all" for the
+        18 regions, or "us48" for EIA's total of the Lower 48 states.
+
+        Columns: datetime, iso, type ('Demand' or 'Day-ahead demand forecast'), mw. Newest first.
+        Each time is the end of its hour. Forecast rows run on past the newest demand.
+        """
+        key, hours = region_key(iso), max(1, min(int(hours), MAX_HOURS))
+        regions = list(REGIONS) if key == "all" else [key]
+        if start or end or hours > RECENT:
+            return _load_cache.get((key, hours, start, end), lambda: self._demand(regions, hours, start, end))
+        # EIA corrects its newest hours all the time. With one copy for every short question, the cards, the charts
+        # and the agent always say the same.
+        df = _load_cache.get("recent", lambda: self._demand(list(EVERYWHERE), RECENT))
+        df = df[df["iso"].isin(regions)]
+        return self._last_hours(df, df["type"] == DEMAND, hours).reset_index(drop=True)
+
+    def _demand(self, regions: list[str], hours: int, start: str | None = None, end: str | None = None) -> pd.DataFrame:
+        # California's operator is minutes behind and never days. If it has nothing, its site is down
+        never_late = ("caiso",) if self._california else ()
+        df = self._latest(self._in_pieces, regions, hours, start, end, 6, lambda d: d["type"] == DEMAND, never_late)
+        df = df.rename(columns={"value": "mw"})[["datetime", "iso", "type", "mw"]]
+        return df.sort_values(["datetime", "iso", "type"], ascending=[False, True, True]).reset_index(drop=True)
+
+    def _in_pieces(self, regions: list[str], since: str, until: str | None) -> pd.DataFrame:
+        """
+        `_corrected`, for no more hours at a time than fit into `MAX_ROWS`, with two rows for each. Every piece begins
+        a day early, to see which hours only repeat the day before.
+        """
+        day, ahead = 25, 48  # hours. Forecasts run on past the newest demand
+        most = MAX_ROWS // (2 * len(EVERYWHERE if "us48" in regions else regions)) - day - ahead
+        starts = pd.date_range(pd.Timestamp(since), pd.Timestamp(until or utc_now()), freq=f"{most}h")
+        pieces = []
+        for first, following in zip(starts, [*starts[1:], pd.Timestamp.max], strict=True):
+            last = until if first == starts[-1] else f"{following - HOUR:%Y-%m-%dT%H}"
+            df = self._corrected(regions, f"{first - day * HOUR:%Y-%m-%dT%H}", last)
+            pieces.append(df[(df["datetime"] >= first) & (df["datetime"] < following)])
+        return pd.concat(pieces, ignore_index=True)
+
+    def _corrected(self, regions: list[str], since: str, until: str | None) -> pd.DataFrame:
+        """
+        Demand and the operators' forecasts of it, without what isn't a reading, and with three things put right:
+
+        - Demand in California comes from its own grid operator. EIA's includes what batteries take in there.
+        - PJM's forecast moves to the hour it is for. See `LABELLED_BY_START`.
+        - The total of the Lower 48 fits the regions. EIA adds up all utilities, so what is wrong in one of them is
+          wrong in the total too, and is taken out by the same amount. For what belongs there instead, see
+          `_best_guess`. An hour in which a region has not even that is left out.
+        """
+        nation = bool(self._california) and "us48" in regions
+        raw = self._hourly(
+            "/electricity/rto/region-data/data/",
+            list(EVERYWHERE) if nation else regions,
+            "type",
+            since,
+            until,
+            {"facets[type][0]": "D", "facets[type][1]": "DF"},
+        )
+        if raw.empty:
+            return raw
+        own = self._californias(since, until) if "caiso" in set(raw["iso"]) else None
+        times = raw["datetime"] if own is None or own.empty else pd.concat([raw["datetime"], own.index.to_series()])
+        every = pd.date_range(times.min(), times.max() + HOUR, freq="h", name="datetime")
+        wide = lambda kind: raw[raw["type"] == kind].pivot(index="datetime", columns="iso", values="value")
+        at_eia, planned = (wide(kind).reindex(index=every, columns=raw["iso"].unique()) for kind in (DEMAND, FORECAST))
+
+        mw = _possible(at_eia).mask(_stand_ins(at_eia, planned))
+        mw = mw.mask(_filler(mw))
+        with_charging = mw.get("caiso")
+        if own is not None:
+            mw["caiso"] = own.reindex(every)
+        forecast = _possible(planned)
+        for key in forecast.columns.intersection(LABELLED_BY_START):
+            forecast[key] = forecast[key].shift(1)
+        if nation and "us48" in mw:
+            parts = mw.columns.drop("us48")
+            right = mw[parts].fillna(_best_guess(mw[parts], forecast[parts]))
+            if own is not None:
+                right["caiso"] = right["caiso"].fillna(with_charging)  # rather 2% too much than no total
+            mw["us48"] -= (at_eia[parts].fillna(0) - right).sum(axis=1, skipna=False)
+            forecast["us48"] += (forecast[parts] - planned[parts]).sum(axis=1)
+        self._wait_for_the_rest(mw, forecast, planned)
+
+        rows = [
+            table[table.columns.intersection(regions)]
+            .melt(ignore_index=False, var_name="iso", value_name="value")
+            .assign(type=kind)
+            for kind, table in ((DEMAND, mw), (FORECAST, forecast))
+        ]
+        return pd.concat(rows).dropna().reset_index()
+
+    def _californias(self, since: str, until: str | None) -> pd.Series | None:
+        """
+        Demand in California from its own grid operator. None if nobody asks it, and empty if it doesn't answer in
+        time, because all other regions wait for it.
+        """
+        if not self._california:
+            return None
+        first, last = pd.Timestamp(since), pd.Timestamp(until or utc_now())
+        found, failed = together({"it": lambda: self._california(first, last)}, 5 + (last - first).days / 2)
+        if failed:
+            log.warning("California's demand is left out: %s", failed["it"])
+        return found.get("it", pd.Series(dtype=float, index=pd.DatetimeIndex([])))
+
+    @staticmethod
+    def _wait_for_the_rest(mw: pd.DataFrame, forecast: pd.DataFrame, planned: pd.DataFrame) -> None:
+        """
+        Takes out what EIA shows although it isn't complete yet:
+
+        - Demand of the Lower 48 in the last two hours. Some utilities report late.
+        - The forecast of the Lower 48 from the hour on at which it collapses. The eastern utilities publish theirs
+          one day at a time, in the hours after midnight, and until then the sum holds only the others.
+        - PJM's forecast for the first hour of a day whose other hours aren't out yet. EIA shows an old number there.
+        """
+        now = pd.Timestamp(utc_now())
+        if "us48" in mw:
+            mw.loc[mw.index > now - 2 * HOUR, "us48"] = np.nan
+            falls = (planned["us48"] < 0.8 * planned["us48"].shift()) & (mw.index > now - 6 * HOUR)
+            forecast.loc[falls.cummax(), "us48"] = np.nan
+        for key in forecast.columns.intersection(LABELLED_BY_START):
+            last = forecast[key].last_valid_index()
+            # The hour from midnight to 1 AM, and not one that someone asks about later
+            if last is not None and last > now - 6 * HOUR and to_local(last, LOWER_48.tz).hour == 1:
+                forecast.loc[last, key] = np.nan
+
+    def demand_history(self, days: int) -> pd.DataFrame:
+        """
+        Hourly demand in MW over the last `days` days, for the forecast: one row per hour, one column per
+        main region and one ("us48") for the Lower 48 states. Missing and impossible readings are empty.
+        """
+
+        def fetch():
+            df = self._demand([*MAIN, "us48"], 24 * days, f"{utc_now() - dt.timedelta(days=days):%Y-%m-%dT%H}")
+            return df[df["type"] == DEMAND].pivot(index="datetime", columns="iso", values="mw")
+
+        return _history_cache.get(days, fetch)
+
+    # ── Generation ────────────────────────────────────────────────────────
 
     def fuel_mix(
-        self,
-        iso: str = "all",
-        start: Optional[str] = None,
-        end: Optional[str] = None,
-        hours: int = 48,
+        self, iso: str = "all", start: str | None = None, end: str | None = None, hours: int = 48
     ) -> pd.DataFrame:
         """
-        Hourly generation fuel mix by ISO.
+        Hourly generation by fuel. Usually about a day behind, so use `GridPulse.generation_now` for "now".
 
-        Returns a DataFrame with columns:
-            datetime, iso, fuel, fuel_code, mwh, is_renewable
+        Columns: datetime, iso, fuel, fuel_code, mwh, is_renewable, source. Newest first.
         """
-        global _fuel_mix_cache
-        _ck = (iso, hours, start, end)
-        _cached = _fuel_mix_cache.get(_ck)
-        if _cached is not None and (time.time() - _cached["ts"]) < _CACHE_TTL:
-            return _cached["df"].copy()
+        key, hours = region_key(iso), max(1, min(int(hours), MAX_HOURS))
+        regions = list(REGIONS) if key == "all" else [key]
 
-        params = {
-            "frequency": "hourly",
-            "data[0]": "value",
-            "sort[0][column]": "period",
-            "sort[0][direction]": "desc",
-            "length": min(5000, hours * len(ISO_CODES) * 8),  # EIA caps at 5000 rows
-            **self._iso_params(iso),
-        }
-        if start:
-            params["start"] = start
-        if end:
-            params["end"] = end
+        def fetch(regions, since, until):
+            df = self._hourly("/electricity/rto/fuel-type-data/data/", regions, "fueltype", since, until)
+            df = _real_generation(df[df["value"].abs() <= df["iso"].map(_LIMIT_MW)])
+            other = df["fueltype"].isin(["OTH", "UNK"])
+            return df.assign(fueltype=df["iso"].map(OTHER_IS).where(other).fillna(df["fueltype"]))
 
-        try:
-            raw = self._get("/electricity/rto/fuel-type-data/data/", params)
-            df = pd.DataFrame(raw["response"]["data"])
+        def build():
+            counts = lambda d: d["value"].notna()
+            # A day more than asked for, to see which hours only repeat the day before
+            df = self._latest(fetch, regions, hours if start else hours + 25, start, end, 48, counts)
             if df.empty:
-                return _cached["df"].copy() if _cached else df
+                return pd.DataFrame(columns=fuels.COLUMNS)
+            df = df if start else self._last_hours(df, counts(df), hours)
+            df = fuels.table(df.rename(columns={"value": "mwh", "fueltype": "fuel_code"}), "EIA hourly")
+            return df.sort_values(["datetime", "iso", "fuel"], ascending=[False, True, True]).reset_index(drop=True)
 
-            df = df.rename(columns={
-                "period": "datetime",
-                "respondent": "iso_code",
-                "fueltype": "fuel_code",
-                "value": "mwh",
-            })
-            df["datetime"] = pd.to_datetime(df["datetime"])
-            df["mwh"] = pd.to_numeric(df["mwh"], errors="coerce").fillna(0)
-            df["fuel"] = df["fuel_code"].map(FUEL_LABELS).fillna(df["fuel_code"])
-            df["is_renewable"] = df["fuel_code"].isin(RENEWABLE_FUELS)
-            df["iso"] = df["iso_code"].map(_INV_CODES).fillna(df["iso_code"].str.lower())
+        return _fuel_mix_cache.get((key, hours, start, end), build)
 
-            result = (
-                df[["datetime", "iso", "fuel", "fuel_code", "mwh", "is_renewable"]]
-                .sort_values(["datetime", "iso", "fuel"], ascending=[False, True, True])
-                .reset_index(drop=True)
-            )
-            _fuel_mix_cache[_ck] = {"df": result.copy(), "ts": time.time()}
-            return result
-        except Exception:
-            # EIA API failed (504/timeout) — return stale cache rather than nothing
-            if _cached is not None:
-                return _cached["df"].copy()
-            raise
-
-    def load(
-        self,
-        iso: str = "all",
-        start: Optional[str] = None,
-        end: Optional[str] = None,
-        hours: int = 48,
-    ) -> pd.DataFrame:
-        """
-        Hourly demand and demand forecast by ISO.
-
-        Returns a DataFrame with columns:
-            datetime, iso, type, mw
-        where type is 'Demand' or 'Demand Forecast'.
-        """
-        global _load_cache
-        _ck = (iso, hours, start, end)
-        _cached = _load_cache.get(_ck)
-        if _cached is not None and (time.time() - _cached["ts"]) < _CACHE_TTL:
-            return _cached["df"].copy()
-
-        params = {
-            "frequency": "hourly",
-            "data[0]": "value",
-            "sort[0][column]": "period",
-            "sort[0][direction]": "desc",
-            "length": hours * len(ISO_CODES) * 2,
-            "facets[type][0]": "D",
-            "facets[type][1]": "DF",
-            **self._iso_params(iso),
-        }
-        if start:
-            params["start"] = start
-        if end:
-            params["end"] = end
-
-        try:
-            raw = self._get("/electricity/rto/region-data/data/", params)
-            df = pd.DataFrame(raw["response"]["data"])
-            if df.empty:
-                return _cached["df"].copy() if _cached else df
-
-            # EIA returns both 'type' (code) and 'type-name' (label) — drop the code col first
-            df = df.drop(columns=["type"], errors="ignore")
-            df = df.rename(columns={
-                "period": "datetime",
-                "respondent": "iso_code",
-                "type-name": "type",
-                "value": "mw",
-            })
-            df["datetime"] = pd.to_datetime(df["datetime"])
-            df["mw"] = pd.to_numeric(df["mw"], errors="coerce").fillna(0)
-            df["iso"] = df["iso_code"].map(_INV_CODES).fillna(df["iso_code"].str.lower())
-
-            result = (
-                df[["datetime", "iso", "type", "mw"]]
-                .sort_values(["datetime", "iso"], ascending=[False, True])
-                .reset_index(drop=True)
-            )
-            _load_cache[_ck] = {"df": result.copy(), "ts": time.time()}
-            return result
-        except Exception:
-            if _cached is not None:
-                return _cached["df"].copy()
-            raise
+    # ── Exchange between regions ──────────────────────────────────────────
 
     def interchange(self, iso: str = "all", hours: int = 24) -> pd.DataFrame:
-        """Hourly net interchange flows between balancing authorities."""
-        params = {
-            "frequency": "hourly",
-            "data[0]": "value",
-            "sort[0][column]": "period",
-            "sort[0][direction]": "desc",
-            "length": hours * 50,
+        """Hourly flow from one balancing authority to another. Columns: datetime, from_iso, to_iso, mw."""
+        key = region_key(iso)
+
+        def build():
+            params = {
+                "frequency": "hourly",
+                "data[0]": "value",
+                "start": f"{utc_now() - dt.timedelta(hours=min(int(hours), 168) + 48):%Y-%m-%dT%H}",
+                "sort[0][column]": "period",
+                "sort[0][direction]": "desc",
+                "sort[1][column]": "fromba",
+                "sort[1][direction]": "asc",
+                "sort[2][column]": "toba",
+                "sort[2][direction]": "asc",
+                **{
+                    f"facets[fromba][{i}]": code
+                    for i, code in enumerate([r.eia for r in REGIONS.values()] if key == "all" else [ISO_CODES[key]])
+                },
+            }
+            raw = self._rows("/electricity/rto/interchange-data/data/", params)
+            if raw.empty:
+                return raw
+            df = pd.DataFrame(
+                {
+                    "datetime": pd.to_datetime(raw["period"]),
+                    "from_iso": raw["fromba"].map(_KEY_OF).fillna(raw["fromba"].str.lower()),
+                    "to_iso": raw["toba"].map(_KEY_OF).fillna(raw["toba"].str.lower()),
+                    "mw": pd.to_numeric(raw["value"], errors="coerce"),
+                }
+            ).dropna()
+            df = df[df["datetime"] > df["datetime"].max() - pd.Timedelta(hours=hours)]
+            return df.sort_values(["datetime", "from_iso", "to_iso"], ascending=[False, True, True]).reset_index(
+                drop=True
+            )
+
+        return _interchange_cache.get((key, hours), build)
+
+    # ── Demand against the record ─────────────────────────────────────────
+
+    def total_demand(self) -> dict:
+        """Demand of the Lower 48 states in the newest complete hour: datetime, mw, percent_of_record."""
+        df = self.load(iso="us48", hours=6)
+        demand = df[df["type"] == DEMAND]
+        if demand.empty:
+            return {}
+        row = demand.iloc[0]
+        return {
+            "datetime": row["datetime"],
+            "mw": float(row["mw"]),
+            "percent_of_record": round(float(row["mw"]) / EVERYWHERE["us48"].record_mw * 100, 1),
         }
-        if iso != "all":
-            code = ISO_CODES.get(iso.lower())
-            if code:
-                params["facets[fromba][0]"] = code
-
-        raw = self._get("/electricity/rto/interchange-data/data/", params)
-        df = pd.DataFrame(raw["response"]["data"])
-        if df.empty:
-            return df
-
-        df = df.rename(columns={
-            "period": "datetime",
-            "fromba": "from_iso_code",
-            "fromba-name": "from_name",
-            "toba": "to_iso_code",
-            "toba-name": "to_name",
-            "value": "mw",
-        })
-        df["datetime"] = pd.to_datetime(df["datetime"])
-        df["mw"] = pd.to_numeric(df["mw"], errors="coerce").fillna(0)
-        df["from_iso"] = df["from_iso_code"].map(_INV_CODES).fillna(df["from_iso_code"].str.lower())
-        df["to_iso"] = df["to_iso_code"].map(_INV_CODES).fillna(df["to_iso_code"].str.lower())
-
-        return df[["datetime", "from_iso", "to_iso", "mw"]].sort_values("datetime", ascending=False).reset_index(drop=True)
-
-    def renewable_summary(self, iso: str = "all") -> pd.DataFrame:
-        """
-        Latest-hour renewable generation percentage for each ISO.
-
-        Returns columns: iso, total_mwh, renewable_mwh, renewable_pct, carbon_free_mwh, carbon_free_pct
-        """
-        df = self.fuel_mix(iso=iso, hours=4)
-        if df.empty:
-            return df
-
-        # Only use the most recent hour per ISO
-        latest = df.groupby("iso")["datetime"].max().reset_index(name="latest_dt")
-        df = df.merge(latest, on="iso").query("datetime == latest_dt")
-
-        total = df.groupby("iso")["mwh"].sum().reset_index(name="total_mwh")
-        renew = df[df["is_renewable"]].groupby("iso")["mwh"].sum().reset_index(name="renewable_mwh")
-        nuclear = df[df["fuel_code"] == "NUC"].groupby("iso")["mwh"].sum().reset_index(name="nuclear_mwh")
-
-        out = total.merge(renew, on="iso", how="left").merge(nuclear, on="iso", how="left").fillna(0)
-        out["renewable_pct"] = (out["renewable_mwh"] / out["total_mwh"] * 100).round(1)
-        out["carbon_free_mwh"] = out["renewable_mwh"] + out["nuclear_mwh"]
-        out["carbon_free_pct"] = (out["carbon_free_mwh"] / out["total_mwh"] * 100).round(1)
-
-        return out.sort_values("renewable_pct", ascending=False).reset_index(drop=True)
-
-    def _load_all_bas(self) -> pd.DataFrame:
-        """
-        Load demand for all balancing authorities, handling BAs with reporting lags.
-
-        Uses two API calls:
-          1. All BAs with a short 8-hour window (fast, real-time)
-          2. SOCO alone with a 10-day window (handles ~6 day reporting lag)
-        Then takes the most recent reading per BA.
-        Cached for 5 minutes — the two EIA calls together take ~35s.
-        """
-        global _load_all_bas_cache
-        if (_load_all_bas_cache["df"] is not None
-                and (time.time() - _load_all_bas_cache["ts"]) < _CACHE_TTL):
-            return _load_all_bas_cache["df"].copy()
-
-        # BAs with known multi-day EIA reporting lags.
-        # miso and isone currently have a 5+ day lag; they need the
-        # 240-hour window to appear in any grid-stress/live-ops output.
-        LAGGING_BAS = {"soco", "miso", "isone"}
-
-        # Call 1: All non-lagging BAs, short window
-        fast_isos = [iso for iso in ISO_CODES if iso not in LAGGING_BAS]
-        # Build a temporary subset ISO_CODES for the fast call
-        _orig = dict(ISO_CODES)
-        _fast_map = {k: v for k, v in _orig.items() if k in fast_isos}
-
-        dfs = []
-        # Temporarily override ISO_CODES for the call
-        try:
-            fast_params = {f"facets[respondent][{i}]": code
-                           for i, code in enumerate(_fast_map.values())}
-            fast_params.update({
-                "frequency": "hourly", "data[0]": "value",
-                "facets[type][0]": "D", "facets[type][1]": "DF",
-                "sort[0][column]": "period", "sort[0][direction]": "desc",
-                "length": len(_fast_map) * 8 * 2 + 50,
-            })
-            raw = self._get("/electricity/rto/region-data/data/", fast_params)
-            df = pd.DataFrame(raw.get("response", {}).get("data", []))
-            if not df.empty:
-                df = df.drop(columns=["type"], errors="ignore")
-                df = df.rename(columns={
-                    "period": "datetime", "respondent": "iso_code",
-                    "type-name": "type", "value": "mw",
-                })
-                df["datetime"] = pd.to_datetime(df["datetime"])
-                df["mw"] = pd.to_numeric(df["mw"], errors="coerce").fillna(0)
-                df["iso"] = df["iso_code"].map(_INV_CODES).fillna(df["iso_code"].str.lower())
-                dfs.append(df[["datetime", "iso", "type", "mw"]])
-        except Exception:
-            pass
-
-        # Call 2: SOCO separately with 10-day window for its reporting lag
-        for iso in LAGGING_BAS:
-            try:
-                df = self.load(iso=iso, hours=240)
-                if not df.empty:
-                    dfs.append(df)
-            except Exception:
-                pass
-
-        result = pd.concat(dfs, ignore_index=True) if dfs else pd.DataFrame()
-        if not result.empty:
-            _load_all_bas_cache["df"] = result.copy()
-            _load_all_bas_cache["ts"] = time.time()
-            return result
-        # All EIA calls failed — return stale cache rather than empty DataFrame
-        if _load_all_bas_cache["df"] is not None:
-            return _load_all_bas_cache["df"].copy()
-        return result
 
     def grid_stress(self) -> pd.DataFrame:
         """
-        Current load as % of reference summer peak for each ISO.
+        The newest demand of each region as a share of its record.
 
-        Returns: iso, current_mw, peak_mw, stress_pct, stress_level
-        where stress_level is 'normal' | 'moderate' | 'high' | 'critical'
+        Columns: iso, datetime, current_mw, peak_mw, stress_pct, stress_level. Highest share first.
         """
-        df = self._load_all_bas()
-        if df.empty:
-            return pd.DataFrame()
-
-        demand = df[
-            df["type"].str.lower().str.contains("demand", na=False) &
-            ~df["type"].str.lower().str.contains("forecast", na=False) &
-            (df["mw"] > 0)
-        ]
+        df = self.load(hours=6)
+        demand = df[df["type"] == DEMAND]
         if demand.empty:
             return pd.DataFrame()
+        now = demand.sort_values("datetime").groupby("iso").tail(1)
+        out = pd.DataFrame({"iso": now["iso"], "datetime": now["datetime"], "current_mw": now["mw"]})
+        out["peak_mw"] = out["iso"].map({key: region.record_mw for key, region in EVERYWHERE.items()})
+        out["stress_pct"] = (out["current_mw"] / out["peak_mw"] * 100).round(1)
+        out["stress_level"] = out["stress_pct"].map(demand_level)
+        return out.sort_values("stress_pct", ascending=False).reset_index(drop=True)
 
-        latest_per_iso = (demand.sort_values("datetime")
-                          .groupby("iso")
-                          .tail(1)
-                          .groupby("iso")["mw"]
-                          .sum()
-                          .reset_index(name="current_mw"))
-
-        latest_per_iso["peak_mw"] = latest_per_iso["iso"].map(ISO_PEAK_MW).fillna(50_000)
-        latest_per_iso["stress_pct"] = (
-            latest_per_iso["current_mw"] / latest_per_iso["peak_mw"] * 100
-        ).round(1)
-        latest_per_iso["stress_level"] = pd.cut(
-            latest_per_iso["stress_pct"],
-            bins=[0, 50, 70, 85, 200],
-            labels=["normal", "moderate", "high", "critical"],
-        ).astype(str)
-
-        return latest_per_iso.sort_values("stress_pct", ascending=False).reset_index(drop=True)
-
-    def reserve_margins(self) -> pd.DataFrame:
-        """
-        Operating reserve margin per ISO = (capacity − demand) / demand × 100.
-
-        Computed from real-time demand vs. NERC summer peak reference capacity.
-        NERC adequacy thresholds:
-            > 25 %  : Comfortable (well-supplied)
-            15–25 % : Adequate   (industry target 15-20 %)
-            10–15 % : Tight      (approaching capacity)
-            < 10 %  : At-risk    (emergency protocols possible)
-
-        Returns: iso, current_mw, capacity_mw, reserve_mw, reserve_margin_pct, status
-        """
-        stress_df = self.grid_stress()
-        if stress_df.empty:
-            return pd.DataFrame()
-
-        rows = []
-        for _, row in stress_df.iterrows():
-            demand = float(row["current_mw"])
-            capacity = float(row["peak_mw"])
-            if demand <= 0:
-                continue
-            margin_pct = round((capacity - demand) / demand * 100, 1)
-            status = (
-                "comfortable" if margin_pct >= 25 else
-                "adequate"    if margin_pct >= 15 else
-                "tight"       if margin_pct >= 10 else
-                "at_risk"
-            )
-            rows.append({
-                "iso":               row["iso"],
-                "current_mw":        round(demand, 0),
-                "capacity_mw":       round(capacity, 0),
-                "reserve_mw":        round(capacity - demand, 0),
-                "reserve_margin_pct": margin_pct,
-                "status":            status,
-            })
-        return (pd.DataFrame(rows)
-                .sort_values("reserve_margin_pct")
-                .reset_index(drop=True))
+    # ── State prices ──────────────────────────────────────────────────────
 
     def state_retail_prices(self, sector: str = "industrial") -> pd.DataFrame:
         """
-        EIA state-level retail electricity prices with 12-month rolling average.
+        What customers paid for electricity in each state, by month, about two months behind.
 
-        Parameters
-        ----------
-        sector : 'industrial' | 'commercial' | 'residential' | 'all sectors'
-
-        Returns
-        -------
-        DataFrame: state, state_name, price_cents_kwh, period, avg_12m_cents_kwh, delta_pct
-        where delta_pct = (latest / 12m_avg - 1) * 100  (positive = more expensive than avg)
+        `sector`: 'industrial', 'commercial', 'residential' or 'all sectors'.
+        Columns: state, state_name, price_cents_kwh, period, avg_12m_cents_kwh, delta_pct
+        where delta_pct compares the newest month with the 12 months before it.
         """
-        try:
-            SECTOR_MAP = {"industrial": "IND", "commercial": "COM",
-                          "residential": "RES", "all sectors": "ALL"}
-            sector_id = SECTOR_MAP.get(sector.lower(), "IND")
-            params = {
-                "frequency": "monthly",
-                "data[0]": "price",
-                "facets[sectorid][0]": sector_id,
-                "sort[0][column]": "period",
-                "sort[0][direction]": "desc",
-                "length": 800,   # ~13 months × 60 states = 780 rows
-                "api_key": self.api_key,
-            }
-            resp = self._http.get(f"{EIA_BASE}/electricity/retail-sales/data/", params=params)
-            rows = resp.json().get("response", {}).get("data", [])
-            if not rows:
-                return pd.DataFrame()
-            df = pd.DataFrame(rows)
-            df = df.rename(columns={
-                "stateid": "state",
-                "stateDescription": "state_name",
-                "price": "price_cents_kwh",
-            })
-            df["price_cents_kwh"] = pd.to_numeric(df["price_cents_kwh"], errors="coerce")
-            df = df.dropna(subset=["price_cents_kwh"])
-            df = df.sort_values("period", ascending=False)
+        sector_id = {"industrial": "IND", "commercial": "COM", "residential": "RES", "all sectors": "ALL"}.get(
+            sector.strip().lower()
+        )
+        if not sector_id:
+            raise BadQuestion(f"Unknown sector '{sector}'. Choose industrial, commercial, residential or all sectors")
 
-            # Compute 12-month rolling average per state
-            results = []
-            for state, grp in df.groupby("state"):
-                grp = grp.sort_values("period", ascending=False).reset_index(drop=True)
-                latest_row = grp.iloc[0]
-                # 12-month average: periods 1-12 (skip latest for unbiased comparison)
-                hist = grp.iloc[1:13]["price_cents_kwh"]
-                avg_12m = round(float(hist.mean()), 3) if len(hist) >= 6 else None
-                delta_pct = round((float(latest_row["price_cents_kwh"]) / avg_12m - 1) * 100, 1) if avg_12m else None
-                results.append({
-                    "state": state,
-                    "state_name": latest_row.get("state_name", state),
-                    "price_cents_kwh": round(float(latest_row["price_cents_kwh"]), 2),
-                    "period": latest_row["period"],
-                    "avg_12m_cents_kwh": avg_12m,
-                    "delta_pct": delta_pct,
-                })
-            return pd.DataFrame(results).reset_index(drop=True)
-        except Exception:
-            return pd.DataFrame()
+        def build():
+            raw = self._rows(
+                "/electricity/retail-sales/data/",
+                {
+                    "frequency": "monthly",
+                    "data[0]": "price",
+                    "facets[sectorid][0]": sector_id,
+                    "start": f"{utc_now() - dt.timedelta(days=30 * 18):%Y-%m}",
+                    "sort[0][column]": "period",
+                    "sort[0][direction]": "desc",
+                    "sort[1][column]": "stateid",
+                    "sort[1][direction]": "asc",
+                },
+            )
+            if raw.empty:
+                return raw
+            raw["price"] = pd.to_numeric(raw["price"], errors="coerce")
+            states = raw[raw["stateid"].str.fullmatch(r"[A-Z]{2}") & (raw["stateid"] != "US")].dropna(subset=["price"])
+            out = []
+            for state, months in states.groupby("stateid"):
+                months = months.sort_values("period", ascending=False)
+                newest, before = months.iloc[0], months.iloc[1:13]["price"]
+                average = float(before.mean()) if len(before) >= 6 else None
+                out.append(
+                    {
+                        "state": state,
+                        "state_name": newest["stateDescription"],
+                        "price_cents_kwh": round(float(newest["price"]), 2),
+                        "period": newest["period"],
+                        "avg_12m_cents_kwh": round(average, 3) if average else None,
+                        "delta_pct": round((float(newest["price"]) / average - 1) * 100, 1) if average else None,
+                    }
+                )
+            return pd.DataFrame(out)
 
-    def close(self):
-        self._http.close()
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *args):
-        self.close()
+        return _retail_cache.get(sector_id, build)

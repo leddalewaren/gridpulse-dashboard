@@ -1,267 +1,273 @@
-"""Unified GridPulse client — single entry point for all grid data."""
+"""The GridPulse object. The page, the command line and the agent all get their data through it."""
+
+from __future__ import annotations
 
 import os
-from typing import Optional
+from functools import partial
 
 import pandas as pd
 from dotenv import load_dotenv
 
-from .eia import EIAClient
-from .caiso import CAISOClient
-from .nyiso import NYISOClient
-from .queue import QueueClient
-from .market import MarketClient
-from .broadband import BroadbandClient
-from .climate import climate_stats
-from .isone import ISONEClient
-from .pjm import PJMClient
-from .miso import MISOClient
-from .forecasting import ForecastEngine
+from . import fuels, intelligence, prices
+from ._cache import Cache
+from ._http import SourceError
+from ._together import INNER, together
 from .bpa import BPAClient
+from .caiso import CAISOClient
+from .eia import EIAClient
+from .ercot import ERCOTClient
+from .forecasting import ForecastEngine
+from .isone import ISONEClient
+from .market import MarketClient
+from .miso import MISOClient
+from .nws import NWSClient
+from .nyiso import NYISOClient
+from .pjm import PJMClient
+from .queue import QueueClient
+from .regions import EVERYWHERE, MARKETS, REGIONS, BadQuestion, region_key
+from .sites import SitesClient
 from .spp import SPPClient
+from .states import STATE_PRICES
 
-load_dotenv()
+load_dotenv()  # reads .env in this folder or one above. Never replaces what the shell already set
+
+_generation_cache = Cache(ttl=240)
+
+
+class NeedsKey(RuntimeError):
+    """A market whose prices need a free account. `steps` says how to get one."""
+
+    def __init__(self, market: str, steps: list[str]):
+        super().__init__(f"{market} prices need a free key. {' '.join(steps)}")
+        self.market, self.steps = market, steps
+
+
+PJM_STEPS = [
+    "Make a free account at https://dataminer2.pjm.com/.",
+    "Under Profile, subscribe to Data Miner 2 and copy the key.",
+    "Put it in .env as PJM_API_KEY and start GridPulse again.",
+]
+ISONE_STEPS = [
+    "Make a free account at https://webservices.iso-ne.com/.",
+    "Put ISONE_USERNAME and ISONE_PASSWORD in .env and start GridPulse again.",
+]
+
+
+def _filled(value: str | None) -> str | None:
+    """A setting that was really filled in, not the placeholder from .env.example."""
+    value = (value or "").strip()
+    return None if value.lower() in ("", "your_key_here") else value
 
 
 class GridPulse:
     """
-    The main GridPulse interface.
-
     Usage
     -----
-        gp = GridPulse()                         # reads EIA_API_KEY from .env
-        gp = GridPulse(eia_api_key="your_key")   # explicit key
+        gp = GridPulse()                        # reads EIA_API_KEY from .env or the shell
+        gp.load(iso="ercot", hours=24)          # hourly demand and the operator's forecast
+        gp.generation_now(iso="caiso")          # what is running right now, by fuel
+        gp.lmp(iso="nyiso")                     # prices by zone
+        gp.queue(tech="solar", min_mw=100)      # projects waiting to connect
+        gp.serve()                              # the page, at http://127.0.0.1:8000
 
-        df = gp.fuel_mix(iso="all")              # all ISOs, last 48h
-        df = gp.fuel_mix(iso="caiso")            # just CAISO
-        df = gp.load(iso="ercot")
-        df = gp.lmp(iso="nyiso")
-        df = gp.queue(tech="solar", min_mw=100)
-        summary = gp.renewable_summary()
-
-        gp.serve(port=8000)                      # launch web dashboard
+    Every `datetime` is UTC.
     """
 
-    def __init__(self, eia_api_key: Optional[str] = None, ercot_api_key: Optional[str] = None,
-                 isone_username: Optional[str] = None, isone_password: Optional[str] = None,
-                 pjm_api_key: Optional[str] = None):
-        key = eia_api_key or os.getenv("EIA_API_KEY")
+    def __init__(
+        self,
+        eia_api_key: str | None = None,
+        isone_username: str | None = None,
+        isone_password: str | None = None,
+        pjm_api_key: str | None = None,
+    ):
+        key = _filled(eia_api_key) or _filled(os.getenv("EIA_API_KEY"))
         if not key:
             raise ValueError(
-                "EIA API key required. Pass eia_api_key= or set EIA_API_KEY in .env. "
-                "Get a free key at https://www.eia.gov/opendata/"
+                "GridPulse needs a free key from the U.S. Energy Information Administration. "
+                "Get one at https://www.eia.gov/opendata/ and put it in .env as EIA_API_KEY."
             )
-        self._eia = EIAClient(key)
-        self._caiso = CAISOClient()
-        self._nyiso = NYISOClient()
-        self._queue = QueueClient(eia_api_key=key)
-        self._market = MarketClient(eia_api_key=key)
-        self._broadband = BroadbandClient()
+        pjm_key = _filled(pjm_api_key) or _filled(os.getenv("PJM_API_KEY"))
+        user = _filled(isone_username) or _filled(os.getenv("ISONE_USERNAME"))
+        password = _filled(isone_password) or _filled(os.getenv("ISONE_PASSWORD"))
 
-        # ERCOT — optional, requires separate API key
-        ercot_key = ercot_api_key or os.getenv("ERCOT_API_KEY")
-        if ercot_key:
-            from .ercot import ERCOTClient
-            self._ercot: Optional[object] = ERCOTClient(ercot_key)
-        else:
-            self._ercot = None
-
-        # ISO-NE — free account: https://webservices.iso-ne.com/ → Register
-        # Store ISONE_USERNAME + ISONE_PASSWORD in .env
-        isone_user = isone_username or os.getenv("ISONE_USERNAME")
-        isone_pass = isone_password or os.getenv("ISONE_PASSWORD")
-        if isone_user and isone_pass:
-            self._isone: Optional[ISONEClient] = ISONEClient(isone_user, isone_pass)
-        else:
-            self._isone = None
-
-        # PJM — free API key: https://dataminer2.pjm.com/ → Register → API Subscriptions
-        # Store PJM_API_KEY in .env
-        pjm_key = pjm_api_key or os.getenv("PJM_API_KEY")
+        california = CAISOClient()
+        self._eia = EIAClient(key, california.demand)
+        self.operators = {
+            "caiso": california,
+            "ercot": ERCOTClient(),
+            "miso": MISOClient(),
+            "nyiso": NYISOClient(),
+            "spp": SPPClient(),
+            "bpa": BPAClient(),
+        }
         if pjm_key:
-            self._pjm: Optional[PJMClient] = PJMClient(pjm_key)
-        else:
-            self._pjm = None
+            self.operators["pjm"] = PJMClient(pjm_key)
+        if user and password:
+            self.operators["isone"] = ISONEClient(user, password)
+        self.market = MarketClient(key)
+        self.weather_service = NWSClient()
+        self.projects = QueueClient()
+        self.sites = SitesClient()
+        self.forecast = ForecastEngine(self._eia, self.market)
 
-        # MISO — no auth required, uses public dashboard API
-        self._miso = MISOClient()
+    # ── Demand and generation ─────────────────────────────────────────────
 
-        # BPA — Bonneville Power Administration, public 5-min file, no auth
-        self._bpa = BPAClient()
-
-        # SPP — Southwest Power Pool, public marketplace file server, no auth
-        self._spp = SPPClient()
-
-        # Predictive intelligence engine — pass ISO credentials for load forecasts
-        self._forecast = ForecastEngine(
-            eia_api_key=key,
-            isone_user=isone_user,
-            isone_pass=isone_pass,
-            pjm_api_key=pjm_key,
-        )
-
-    # ── Fuel Mix ──────────────────────────────────────────────────────────────
-
-    def fuel_mix(
-        self,
-        iso: str = "all",
-        start: Optional[str] = None,
-        end: Optional[str] = None,
-        hours: int = 48,
-        source: str = "eia",
-    ) -> pd.DataFrame:
-        """
-        Hourly generation fuel mix.
-
-        Parameters
-        ----------
-        iso    : 'all', 'caiso', 'ercot', 'pjm', 'miso', 'nyiso', 'isone', 'spp'
-        start  : ISO 8601 datetime string (e.g. '2024-01-01T00')
-        end    : ISO 8601 datetime string
-        hours  : Recent hours to fetch (used when start/end not given)
-        source : 'eia' (default, all ISOs) | 'caiso' | 'nyiso'
-
-        Returns
-        -------
-        DataFrame with columns: datetime, iso, fuel, fuel_code, mwh, is_renewable
-        """
-        if source == "caiso" or (iso == "caiso" and source != "eia"):
-            return self._caiso.fuel_mix()
-        if source == "nyiso" or (iso == "nyiso" and source != "eia"):
-            return self._nyiso.fuel_mix()
-        return self._eia.fuel_mix(iso=iso, start=start, end=end, hours=hours)
-
-    # ── Load ──────────────────────────────────────────────────────────────────
-
-    def load(
-        self,
-        iso: str = "all",
-        start: Optional[str] = None,
-        end: Optional[str] = None,
-        hours: int = 48,
-    ) -> pd.DataFrame:
-        """
-        Hourly demand and demand forecast.
-
-        Returns columns: datetime, iso, type, mw
-        """
+    def load(self, iso: str = "all", start: str | None = None, end: str | None = None, hours: int = 48) -> pd.DataFrame:
+        """Hourly demand and each operator's day-ahead forecast. Columns: datetime, iso, type, mw"""
         return self._eia.load(iso=iso, start=start, end=end, hours=hours)
 
-    # ── LMP ───────────────────────────────────────────────────────────────────
+    def grid_stress(self) -> pd.DataFrame:
+        """The newest demand of each region as a share of the highest it has ever had."""
+        return self._eia.grid_stress()
 
-    def lmp(self, iso: str = "nyiso", **kwargs) -> pd.DataFrame:
+    def total_demand(self) -> dict:
+        """Demand of the Lower 48 states in the newest complete hour: datetime, mw, percent_of_record"""
+        return self._eia.total_demand()
+
+    def fuel_mix(
+        self, iso: str = "all", start: str | None = None, end: str | None = None, hours: int = 48
+    ) -> pd.DataFrame:
+        """Hourly generation by fuel from EIA, about a day behind. For right now, use `generation_now`."""
+        return self._eia.fuel_mix(iso=iso, start=start, end=end, hours=hours)
+
+    def generation_now(self, iso: str = "all") -> pd.DataFrame:
         """
-        Locational marginal prices.
-
-        Currently supported: 'nyiso' (zonal), 'caiso' (nodal, via OASIS)
-
-        Returns columns: datetime, zone/node, lmp, iso
+        The newest generation by fuel. Six operators publish a feed of their own every five minutes. If one
+        of those fails, and for all other regions, this is EIA's newest hour. `source` says which it is.
         """
-        if iso == "nyiso":
-            market = kwargs.get("market", "dam")
-            return self._nyiso.lmp(market=market)
-        if iso == "caiso":
-            return self._caiso.lmp()
-        if iso == "isone":
-            if not self._isone:
-                raise RuntimeError(
-                    "ISO-NE credentials not configured. "
-                    "Set ISONE_USERNAME + ISONE_PASSWORD in .env. "
-                    "Free account: https://webservices.iso-ne.com/"
-                )
-            return self._isone.lmp()
-        if iso == "pjm":
-            if not self._pjm:
-                raise RuntimeError(
-                    "PJM API key not configured. "
-                    "Set PJM_API_KEY in .env. "
-                    "Free key: https://dataminer2.pjm.com/"
-                )
-            return self._pjm.lmp_zones()
-        if iso == "miso":
-            return self._miso.lmp_hubs()
-        raise NotImplementedError(
-            f"LMP not implemented for '{iso}'. "
-            f"Supported: nyiso, caiso, isone, pjm, miso"
-        )
+        key = region_key(iso)
+        everywhere = _generation_cache.fresh("all")  # so that one region and all of them never disagree
+        if key in REGIONS and everywhere is not None:
+            return everywhere[everywhere["iso"] == key].reset_index(drop=True)
+        return _generation_cache.get(key, lambda: self._newest_generation(list(REGIONS) if key == "all" else [key]))
 
-    # ── Renewable Summary ─────────────────────────────────────────────────────
+    def _newest_generation(self, regions: list[str]) -> pd.DataFrame:
+        feeds = {key: self.operators[key] for key in regions if hasattr(self.operators.get(key), "generation")}
+        others = [key for key in regions if key not in feeds]
+        at_eia = lambda keys: self._eia.fuel_mix(keys[0] if len(keys) == 1 else "all", hours=1)
+        jobs = {key: client.generation for key, client in feeds.items()}
+        found, errors = together({**jobs, "eia": lambda: at_eia(others)} if others else jobs, INNER)
+        silent = [key for key in feeds if key not in found or found[key].empty]
+        if silent and not others:
+            found["eia"] = at_eia(silent)
+        tables = [fuels.newest(found[key]) for key in feeds if key not in silent]
+        if "eia" in found:
+            hourly = found["eia"][found["eia"]["iso"].isin([*others, *silent])]
+            if len(hourly) or not tables:
+                tables.append(fuels.newest(hourly))
+        if not tables:
+            raise errors["eia"]
+        return pd.concat(tables, ignore_index=True)
 
     def renewable_summary(self, iso: str = "all") -> pd.DataFrame:
         """
-        Latest-hour renewable generation share per ISO.
-
-        Returns columns: iso, total_mwh, renewable_mwh, renewable_pct, carbon_free_pct
+        Renewable and carbon-free share of what is running now, highest renewable share first.
+        Columns: iso, datetime, total_mwh, renewable_mwh, renewable_pct, nuclear_mwh, carbon_free_mwh,
+        carbon_free_pct, co2_lbs_mwh, top_fuel, source
         """
-        return self._eia.renewable_summary(iso=iso)
-
-    # ── Interchange ───────────────────────────────────────────────────────────
+        return fuels.shares(self.generation_now(iso))
 
     def interchange(self, iso: str = "all", hours: int = 24) -> pd.DataFrame:
-        """
-        Net interchange flows between balancing authorities.
-
-        Returns columns: datetime, from_iso, to_iso, mw
-        """
+        """Hourly flows between balancing authorities. Columns: datetime, from_iso, to_iso, mw"""
         return self._eia.interchange(iso=iso, hours=hours)
 
-    # ── Interconnection Queue ─────────────────────────────────────────────────
+    def retail_prices(self, sector: str = "industrial") -> pd.DataFrame:
+        """What customers pay for power in each state, by month. See EIAClient.state_retail_prices."""
+        return self._eia.state_retail_prices(sector)
+
+    # ── Prices ────────────────────────────────────────────────────────────
+
+    def lmp(self, iso: str = "all") -> pd.DataFrame:
+        """
+        The newest wholesale prices by zone or hub, highest first.
+        Columns: datetime, iso, zone, lmp, energy, congestion, loss, market
+
+        "all" returns every market that answered. PJM and New England need a free account.
+        """
+        key = region_key(iso)
+        if key == "all":
+            found, _ = together({market: partial(self.lmp, market) for market in MARKETS}, INNER)
+            tables = [found[market] for market in MARKETS if market in found and not found[market].empty]
+            return pd.concat(tables, ignore_index=True) if tables else pd.DataFrame(columns=prices.COLUMNS)
+        if key not in MARKETS:
+            raise BadQuestion(
+                f"There is no market price for {EVERYWHERE[key].name}. Markets with prices: {', '.join(MARKETS)}"
+            )
+        if steps := self.missing_key(key):
+            raise NeedsKey(REGIONS[key].label, steps)
+        return self.operators[key].prices()
+
+    def missing_key(self, market: str) -> list[str] | None:
+        """How to get the key for a market's prices, if it needs one and none is set."""
+        steps = {"pjm": PJM_STEPS, "isone": ISONE_STEPS}
+        return None if market in self.operators else steps.get(market)
+
+    def state_prices(self, state: str) -> pd.DataFrame:
+        """The newest prices that matter in one state, given as "PA". Same columns as `lmp`."""
+        market, zones = STATE_PRICES.get(state.strip().upper(), (None, ()))
+        if not market:
+            raise BadQuestion(f"No wholesale market with public prices covers most of {state.strip().upper()}")
+        df = self.lmp(market)
+        return df[df["zone"].isin(zones)].reset_index(drop=True) if zones else df
+
+    # ── Weather warnings and what stands out ──────────────────────────────
+
+    def alerts(self) -> pd.DataFrame:
+        """Active weather warnings that matter to a grid. Columns: iso, event, why, states, areas, until"""
+        return self.weather_service.alerts()
+
+    def alerts_by_state(self) -> pd.DataFrame:
+        """The same warnings by state. Columns: state, event, why, areas, until"""
+        return self.weather_service.by_state()
+
+    def signals(self) -> list[dict]:
+        """
+        What stands out right now, most serious first: level, category, iso, headline, detail.
+        A source that doesn't answer only costs its own statements, and the last entry says which those are.
+        """
+
+        def prices() -> list[dict]:
+            df = self.lmp("all")
+            if df.empty:
+                raise SourceError("The markets", "have published no price")
+            return intelligence.from_prices(df)
+
+        rules = {
+            "demand": lambda: intelligence.from_demand(self.load(hours=6)),
+            "the days ahead": lambda: intelligence.from_outlook(self.forecast.outlook(), self.load(hours=6)),
+            "prices": prices,
+            "generation": lambda: intelligence.from_generation(self.generation_now("all")),
+            "natural gas": lambda: intelligence.from_gas(self.market.henry_hub(), self.market.gas_storage()),
+            "weather warnings": lambda: intelligence.from_alerts(self.alerts()),
+        }
+        found, errors = together(rules, INNER + 1)
+        signals = [signal for name in rules if name in found for signal in found[name]]
+        return intelligence.rank(signals) + intelligence.not_checked(list(errors))
+
+    # ── Projects waiting to connect ───────────────────────────────────────
 
     def queue(
-        self,
-        iso: str = "all",
-        tech: Optional[str] = None,
-        min_mw: float = 0,
-        status: Optional[str] = None,
+        self, iso: str | None = "all", tech: str | None = None, min_mw: float = 0, status: str | None = None
     ) -> pd.DataFrame:
-        """
-        Interconnection queue across ISOs.
+        """Projects in the grid operators' interconnection queues, largest first."""
+        return self.projects.summary(iso=iso, tech=tech, min_mw=min_mw, status=status)
 
-        Parameters
-        ----------
-        iso    : Filter by ISO or 'all'
-        tech   : 'solar', 'wind', 'bess', 'gas', 'nuclear', 'hydro'
-        min_mw : Minimum project capacity (MW)
-        status : Filter by project status keyword
+    def queue_stats(self, **filters) -> dict:
+        """Totals of the queue by technology, region and state."""
+        return self.projects.stats(self.queue(**filters))
 
-        Returns
-        -------
-        DataFrame with columns: iso, technology, capacity_mw, state, status, queue_date
-        """
-        return self._queue.summary(iso=iso, tech=tech, min_mw=min_mw, status=status)
+    # ── The page ──────────────────────────────────────────────────────────
 
-    def queue_stats(self, **kwargs) -> dict:
-        """Summary statistics for the interconnection queue."""
-        df = self.queue(**kwargs)
-        return self._queue.stats(df)
+    def serve(self, host: str = "127.0.0.1", port: int = 8000):
+        """Start the page. It listens on this computer only, unless you give another host."""
+        from web.app import run
 
-    # ── Web Dashboard ─────────────────────────────────────────────────────────
-
-    def serve(self, host: str = "0.0.0.0", port: int = 8000, reload: bool = False):
-        """Launch the GridPulse web dashboard."""
-        import uvicorn
-        from web.app import create_app
-
-        app = create_app(self)
-        uvicorn.run(app, host=host, port=port, reload=reload)
-
-    # ── Lifecycle ─────────────────────────────────────────────────────────────
+        run(self, host, port)
 
     def close(self):
-        self._eia.close()
-        self._caiso.close()
-        self._nyiso.close()
-        self._queue.close()
-        self._broadband.close()
-        if self._ercot:
-            self._ercot.close()
-        if self._isone:
-            self._isone.close()
-        if self._pjm:
-            self._pjm.close()
-        self._miso.close()
-        self._bpa.close()
-        self._forecast.close()
+        clients = [self._eia, self.market, self.weather_service, self.projects, self.sites]
+        for client in [*clients, *self.operators.values()]:
+            client.close()
 
     def __enter__(self):
         return self
@@ -270,4 +276,4 @@ class GridPulse:
         self.close()
 
     def __repr__(self):
-        return "GridPulse(sources=['EIA', 'CAISO', 'NYISO', 'PJM Queue', 'FERC eQueue'])"
+        return f"GridPulse({len(REGIONS)} regions, prices for {', '.join(k for k in MARKETS if k in self.operators)})"

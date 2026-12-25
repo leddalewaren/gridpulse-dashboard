@@ -1,30 +1,79 @@
-"""Check availability of queue data sources."""
-import httpx
-import re
+"""Asks every data source once and says what came back and how old it is.
 
-headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/120"}
+    python scripts/check_sources.py
 
-# EIA 860M page
-r = httpx.get("https://www.eia.gov/electricity/data/eia860m/", headers=headers, timeout=20, follow_redirects=True)
-print("EIA 860M page:", r.status_code, len(r.text), "bytes")
-links = re.findall(r'href=["\'](/electricity/data/eia860m/xls/[^"\']+\.xlsx)', r.text, re.I)
-print("Excel links:", links[:5])
+Run this first when something on the page is empty. Operators move their files now and then. Exit code 1 means
+that a source failed.
+"""
 
-# Try direct 860M xls path
-for candidate in [
-    "https://www.eia.gov/electricity/data/eia860m/xls/march_generator2026.xlsx",
-    "https://www.eia.gov/electricity/data/eia860m/xls/february_generator2026.xlsx",
-    "https://www.eia.gov/electricity/data/eia860m/xls/january_generator2026.xlsx",
-]:
-    try:
-        rr = httpx.get(candidate, headers=headers, timeout=15, follow_redirects=True)
-        print(candidate.split("/")[-1], "->", rr.status_code, len(rr.content), "bytes")
-        if rr.status_code == 200 and len(rr.content) > 50000:
-            print("  ^^^ THIS ONE WORKS")
-            break
-    except Exception as e:
-        print(candidate.split("/")[-1], "-> ERROR", e)
+from __future__ import annotations
 
-# MISO
-r2 = httpx.get("https://www.misoenergy.org/api/giqueue/getprojectDetailedReport", headers=headers, timeout=20, follow_redirects=True)
-print("MISO API:", r2.status_code, r2.headers.get("content-type", "?")[:60], len(r2.content), "bytes")
+import datetime as dt
+import sys
+import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+import pandas as pd
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from rich.console import Console
+from rich.table import Table
+
+from gridpulse import GridPulse
+from gridpulse._time import age_text, utc_now
+from gridpulse.regions import REGIONS
+
+
+def main() -> int:
+    gp = GridPulse()
+    checks = {
+        "EIA: demand": lambda: gp.load(hours=6).query("type == 'Demand'"),
+        "EIA: generation": lambda: gp.fuel_mix(hours=2),
+        "EIA: gas price": gp.market.henry_hub,
+        "EIA: gas storage": gp.market.gas_storage,
+        "EIA: retail prices": gp.retail_prices,
+        "EIA: planned plants": gp.projects.planned,
+        "Open-Meteo: weather now": gp.market.weather,
+        "Open-Meteo: forecast": gp.market.weather_forecast,
+        "Weather Service: warnings": gp.alerts_by_state,
+        "NOAA: degree days": gp.sites.degree_days,
+    }
+    lately = lambda: gp.operators["caiso"].demand(utc_now() - dt.timedelta(hours=6), utc_now())
+    checks["CAISO: demand"] = lambda: lately().rename("mw").rename_axis("datetime").reset_index()
+    for key, client in gp.operators.items():
+        for kind in ("prices", "generation"):
+            if hasattr(client, kind):
+                checks[f"{REGIONS[key].label}: {kind}"] = getattr(client, kind)
+
+    def run(check):
+        started = time.time()
+        try:
+            return check(), None, time.time() - started
+        except Exception as error:
+            return None, error, time.time() - started
+
+    table = Table("Source", "Answer", "Newest reading", "Seconds", title="GridPulse data sources")
+    failed = 0
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        for name, (data, error, seconds) in zip(checks, pool.map(run, checks.values()), strict=True):
+            if error:
+                failed += 1
+                table.add_row(name, f"[red]{error}[/red]", "", f"{seconds:.1f}")
+                continue
+            newest = ""
+            if isinstance(data, pd.DataFrame) and "datetime" in data and len(data):
+                newest = age_text(data["datetime"].max())
+            rows = f"{len(data)} rows" if isinstance(data, pd.DataFrame) else "ok"
+            table.add_row(name, rows, newest, f"{seconds:.1f}")
+    for item in gp.projects.coverage():
+        answer = item["problem"] or f"{item['projects']} projects"
+        table.add_row(f"{REGIONS[item['iso']].label}: queue", answer, item["as_of"] or "", "")
+        failed += bool(item["problem"]) and item["iso"] != "pjm"  # PJM offers no file, which is known
+    Console().print(table)
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

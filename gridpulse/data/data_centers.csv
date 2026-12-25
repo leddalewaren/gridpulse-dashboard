@@ -1,0 +1,299 @@
+# Read 2026-12-24 from the IM3 Open Source Data Center Atlas (doi.org/10.57931/17054299).
+# Made from OpenStreetMap contributors' data, Open Database License (ODbL).
+state,county,lat,lon,data_centers,floor_million_sqft
+VA,Loudoun County,39.001,-77.47,228,33.4
+CA,Santa Clara County,37.372,-121.952,74,5.03
+VA,Prince William County,38.771,-77.549,72,12.18
+AZ,Maricopa County,33.411,-111.95,64,10.39
+TX,Bexar County,29.451,-98.673,57,5.09
+TX,Taylor County,32.5,-99.784,40,3.87
+OR,Morrow County,45.826,-119.665,38,5.88
+IL,Cook County,41.963,-87.878,36,5.21
+OR,Umatilla County,45.876,-119.292,34,5.07
+OR,Washington County,45.547,-122.919,34,4.19
+VA,Fairfax County,38.901,-77.362,33,2.59
+WA,Grant County,47.243,-119.849,33,4.42
+PA,Venango County,41.272,-79.813,32,0.02
+OH,Franklin County,40.063,-83.066,31,4.88
+OH,Licking County,40.079,-82.749,31,7.05
+TX,Dallas County,32.881,-96.766,30,3.57
+IA,Polk County,41.58,-93.612,24,5.66
+WY,Laramie County,41.11,-104.818,23,3.28
+VA,Henrico County,37.497,-77.261,22,4.68
+NV,Clark County,36.1,-115.15,21,2.81
+GA,Douglas County,33.749,-84.601,20,4.24
+IA,Pottawattamie County,41.179,-95.808,20,3.58
+IL,DuPage County,41.878,-88.094,19,2.46
+GA,Fulton County,33.874,-84.365,18,2.57
+VA,Mecklenburg County,36.683,-78.376,18,1.84
+TX,Collin County,33.078,-96.686,15,1.71
+TX,Ellis County,32.523,-96.85,15,3.4
+WA,King County,47.556,-122.314,15,0.97
+NJ,Hudson County,40.78,-74.061,14,2.0
+TX,Travis County,30.239,-97.693,14,1.34
+NY,Niagara County,43.082,-79.001,13,0.12
+UT,Salt Lake County,40.574,-111.936,13,0.86
+NE,Sarpy County,41.134,-96.135,12,4.22
+NJ,Middlesex County,40.55,-74.442,12,2.43
+CO,Arapahoe County,39.637,-104.814,11,0.93
+NE,Douglas County,41.296,-96.031,11,1.26
+NJ,Somerset County,40.554,-74.584,11,1.29
+NV,Washoe County,39.568,-119.542,11,1.18
+OR,Crook County,44.294,-120.882,11,3.79
+WA,Douglas County,47.405,-120.207,11,1.44
+IN,St. Joseph County,41.695,-86.4,10,1.47
+ND,Dickey County,46.013,-98.573,10,0.12
+TX,Tarrant County,32.87,-97.208,10,3.04
+CA,Los Angeles County,34.06,-118.296,9,0.68
+IA,Dallas County,41.546,-93.854,9,1.75
+MS,Madison County,32.514,-90.137,9,1.94
+NM,Bernalillo County,35.071,-106.609,9,0.23
+OH,Union County,40.124,-83.206,9,1.62
+SC,Berkeley County,33.064,-80.041,9,2.12
+OK,Tulsa County,36.151,-95.944,8,0.44
+AL,Madison County,34.817,-86.643,7,2.49
+CA,Alameda County,37.623,-122.029,7,0.31
+MO,Clay County,39.321,-94.586,7,2.17
+TX,Harris County,29.891,-95.598,7,0.96
+CO,Douglas County,39.561,-104.838,6,0.44
+MD,Baltimore city,39.286,-76.603,6,0.03
+MN,Hennepin County,44.98,-93.3,6,0.36
+UT,Utah County,40.279,-111.969,6,2.29
+CA,Sacramento County,38.637,-121.449,5,0.67
+CA,San Diego County,32.869,-117.154,5,0.21
+IA,Warren County,41.497,-93.787,5,1.22
+KS,Johnson County,38.933,-94.804,5,0.36
+MO,Platte County,39.295,-94.679,5,0.46
+NC,Durham County,35.927,-78.881,5,0.35
+NC,Mecklenburg County,35.192,-80.895,5,0.27
+NJ,Monmouth County,40.179,-74.127,5,0.25
+NJ,Passaic County,40.861,-74.173,5,0.55
+NM,Valencia County,34.828,-106.78,5,3.13
+NV,Storey County,39.512,-119.482,5,1.93
+TN,Williamson County,35.958,-86.821,5,0.14
+CA,San Francisco County,37.77,-122.393,4,0.18
+CO,El Paso County,38.891,-104.721,4,0.38
+FL,Miami-Dade County,25.755,-80.291,4,0.14
+FL,Orange County,28.608,-81.436,4,0.12
+GA,Fayette County,33.456,-84.525,4,1.11
+MI,Wayne County,42.275,-83.197,4,0.1
+MN,Carver County,44.819,-93.627,4,0.63
+NC,Rutherford County,35.316,-81.824,4,0.9
+NC,Wake County,35.795,-78.651,4,0.2
+NY,Rockland County,41.041,-73.981,4,0.79
+OH,Cuyahoga County,41.454,-81.694,4,0.37
+PA,Montgomery County,40.122,-75.412,4,0.21
+TN,Davidson County,36.168,-86.746,4,0.3
+TN,Montgomery County,36.624,-87.26,4,0.68
+TX,Medina County,29.424,-98.859,4,0.96
+TX,Reeves County,31.533,-103.804,4,0.18
+VA,Manassas city,38.746,-77.497,4,0.46
+WA,Snohomish County,47.872,-122.267,4,0.13
+CA,Orange County,33.709,-117.833,3,0.13
+CO,Denver County,39.746,-104.99,3,0.07
+FL,Hillsborough County,28.019,-82.42,3,0.13
+GA,Cobb County,33.914,-84.579,3,0.41
+GA,Gwinnett County,34.009,-84.106,3,0.7
+GA,Newton County,33.6,-83.699,3,1.77
+IL,DeKalb County,41.889,-88.726,3,1.46
+LA,East Baton Rouge Parish,30.438,-91.135,3,0.0
+MO,Jackson County,39.099,-94.58,3,0.18
+MO,St. Louis city,38.632,-90.216,3,0.07
+NC,Catawba County,35.588,-81.262,3,0.97
+NJ,Ocean County,39.901,-74.296,3,0.02
+NM,Doña Ana County,32.17,-106.625,3,0.07
+NY,Albany County,42.71,-73.777,3,0.01
+NY,New York County,40.718,-74.006,3,0.07
+OH,Hamilton County,39.165,-84.483,3,0.04
+OH,Warren County,39.36,-84.252,3,0.39
+OR,Multnomah County,45.525,-122.682,3,0.04
+PA,Allegheny County,40.443,-80.08,3,0.09
+PA,Luzerne County,41.083,-76.149,3,0.39
+TN,Sumner County,36.41,-86.367,3,1.88
+TX,Bell County,31.107,-97.347,3,0.81
+VA,Chesterfield County,37.36,-77.328,3,0.49
+VA,Fauquier County,38.741,-77.776,3,0.25
+WA,Spokane County,47.64,-117.351,3,0.05
+WI,Milwaukee County,42.972,-87.964,3,0.03
+WI,Racine County,42.68,-87.916,3,0.3
+AL,Jackson County,34.914,-85.747,2,0.29
+AL,Jefferson County,33.453,-86.866,2,0.03
+CT,Western Connecticut Planning Region,41.102,-73.453,2,0.09
+FL,Broward County,26.188,-80.24,2,0.12
+FL,Duval County,30.289,-81.622,2,0.03
+ID,Ada County,43.463,-116.27,2,0.69
+IN,Tippecanoe County,40.422,-86.915,2,0.0
+KY,Jefferson County,38.26,-85.62,2,0.07
+MA,Middlesex County,42.503,-71.192,2,0.26
+MD,Anne Arundel County,39.177,-76.645,2,0.12
+ME,Cumberland County,43.776,-70.092,2,0.06
+MI,Eaton County,42.697,-84.655,2,0.1
+MI,Oakland County,42.491,-83.22,2,0.06
+MN,Dakota County,44.735,-93.063,2,0.6
+NC,Caldwell County,35.895,-81.547,2,0.79
+ND,Cass County,46.895,-96.859,2,0.03
+NH,Rockingham County,43.029,-70.879,2,0.02
+NJ,Essex County,40.779,-74.154,2,0.2
+NY,Dutchess County,41.63,-73.911,2,0.14
+NY,Erie County,43.018,-78.781,2,0.04
+NY,Richmond County,40.607,-74.174,2,0.13
+OH,Butler County,39.351,-84.508,2,0.0
+OH,Fairfield County,39.724,-82.689,2,0.58
+OR,Deschutes County,44.067,-121.306,2,0.04
+OR,Marion County,44.932,-123.018,2,0.07
+OR,Wasco County,45.624,-121.208,2,0.58
+PA,Lehigh County,40.59,-75.556,2,0.19
+SC,Spartanburg County,34.96,-81.942,2,0.01
+SD,Minnehaha County,43.603,-96.802,2,0.3
+TN,Shelby County,35.029,-90.096,2,1.76
+TX,Angelina County,31.24,-94.759,2,0.01
+TX,Denton County,33.005,-97.246,2,0.32
+TX,El Paso County,31.872,-106.337,2,0.01
+TX,Montgomery County,30.178,-95.486,2,0.13
+TX,Pecos County,31.104,-103.238,2,0.04
+TX,Ward County,31.514,-103.449,2,0.11
+UT,Washington County,37.072,-113.576,2,0.0
+WA,Pierce County,47.16,-122.28,2,0.21
+WI,Dane County,43.068,-89.415,2,0.01
+AL,Houston County,31.232,-85.456,1,0.01
+AL,Montgomery County,32.271,-86.329,1,0.0
+AR,Pulaski County,34.756,-92.445,1,0.03
+AR,White County,35.249,-91.741,1,0.0
+AZ,Cochise County,31.973,-110.305,1,0.01
+AZ,Pima County,32.093,-110.787,1,0.01
+CA,Contra Costa County,37.971,-122.044,1,0.0
+CA,Napa County,38.254,-122.273,1,0.16
+CA,Riverside County,33.91,-117.503,1,0.0
+CA,San Bernardino County,34.059,-117.202,1,0.0
+CA,San Luis Obispo County,35.255,-120.642,1,0.0
+CA,Solano County,38.246,-122.067,1,0.06
+CA,Stanislaus County,37.665,-121.04,1,0.01
+CO,Adams County,39.922,-104.983,1,0.09
+CO,Broomfield County,39.989,-105.021,1,0.19
+CO,Jefferson County,39.885,-105.08,1,0.03
+CT,Capitol Planning Region,41.707,-72.59,1,0.0
+CT,Greater Bridgeport Planning Region,41.241,-73.147,1,0.13
+CT,South Central Connecticut Planning Region,41.479,-72.801,1,0.05
+DC,District of Columbia,38.903,-77.029,1,0.0
+FL,Alachua County,29.673,-82.3,1,0.04
+FL,Polk County,28.294,-81.835,1,0.02
+GA,Forsyth County,34.103,-84.215,1,0.17
+GA,Muscogee County,32.498,-84.884,1,0.12
+IA,Johnson County,41.704,-91.587,1,0.0
+IA,Scott County,41.55,-90.482,1,0.05
+ID,Bear Lake County,42.317,-111.304,1,0.0
+ID,Madison County,43.825,-111.782,1,0.02
+IL,Champaign County,40.095,-88.242,1,0.05
+IL,Kendall County,41.715,-88.463,1,0.0
+IL,Lake County,42.217,-87.953,1,0.06
+IL,Madison County,38.811,-89.949,1,0.0
+IL,Will County,41.459,-88.055,1,0.0
+IN,Bartholomew County,39.186,-85.887,1,0.0
+IN,Hancock County,39.717,-85.941,1,0.02
+IN,Lake County,41.707,-87.52,1,0.12
+IN,Monroe County,39.174,-86.501,1,0.09
+IN,Morgan County,39.597,-86.456,1,0.0
+KS,Barber County,37.278,-98.588,1,0.0
+KS,Ellis County,38.872,-99.3,1,0.01
+KY,Boone County,38.981,-84.619,1,0.14
+KY,Floyd County,37.6,-82.679,1,0.02
+KY,Hopkins County,37.363,-87.547,1,0.0
+KY,McCracken County,37.089,-88.703,1,0.0
+LA,Caddo Parish,32.511,-93.75,1,0.0
+LA,Richland Parish,32.505,-91.636,1,0.0
+MA,Essex County,42.686,-71.209,1,0.05
+MD,Baltimore County,39.427,-76.812,1,0.0
+MD,Frederick County,39.378,-77.412,1,0.06
+MD,Howard County,39.134,-76.851,1,0.11
+MD,Montgomery County,39.059,-76.964,1,0.15
+MD,Prince George's County,39.053,-76.926,1,0.04
+ME,Aroostook County,46.94,-67.906,1,0.01
+MI,Cass County,41.993,-86.099,1,0.6
+MI,Genesee County,42.969,-83.78,1,0.04
+MI,Monroe County,41.807,-83.628,1,0.0
+MI,Washtenaw County,42.122,-83.883,1,0.0
+MN,Anoka County,45.132,-93.096,1,0.07
+MN,Goodhue County,44.219,-92.645,1,0.0
+MN,Olmsted County,44.071,-92.522,1,0.05
+MN,Ramsey County,44.972,-93.147,1,0.11
+MN,St. Louis County,46.827,-92.13,1,0.03
+MO,Adair County,40.194,-92.581,1,0.01
+MO,Boone County,38.924,-92.289,1,0.04
+MO,Caldwell County,39.744,-93.997,1,0.0
+MO,St. Charles County,38.746,-90.745,1,0.06
+MS,DeSoto County,34.993,-90.034,1,0.81
+MT,Custer County,46.407,-105.821,1,0.01
+MT,Granite County,46.332,-113.293,1,0.0
+MT,Yellowstone County,45.743,-108.603,1,0.0
+NC,Buncombe County,35.488,-82.558,1,0.0
+NC,Cleveland County,35.25,-81.395,1,0.0
+NC,Union County,35.179,-80.57,1,0.0
+ND,Williams County,48.146,-103.773,1,0.0
+NE,Buffalo County,40.726,-99.038,1,0.0
+NE,Lancaster County,40.905,-96.654,1,0.0
+NH,Strafford County,43.144,-70.952,1,0.03
+NJ,Bergen County,41.078,-74.153,1,0.2
+NJ,Cumberland County,39.428,-75.017,1,0.12
+NJ,Gloucester County,39.831,-75.195,1,0.04
+NJ,Union County,40.644,-74.285,1,0.09
+NM,Santa Fe County,35.672,-105.957,1,0.03
+NY,Franklin County,44.893,-74.073,1,0.0
+NY,Kings County,40.658,-74.005,1,0.0
+NY,Monroe County,42.997,-77.646,1,0.0
+NY,Onondaga County,43.012,-76.116,1,0.01
+NY,St. Lawrence County,44.668,-74.981,1,0.02
+NY,Suffolk County,40.844,-72.883,1,0.04
+NY,Westchester County,40.951,-73.898,1,0.01
+NY,Yates County,42.679,-76.949,1,0.1
+OH,Clark County,39.913,-83.724,1,0.08
+OH,Delaware County,40.225,-83.046,1,0.31
+OH,Erie County,41.432,-82.719,1,0.0
+OH,Mahoning County,41.041,-80.633,1,0.08
+OH,Summit County,41.057,-81.522,1,0.06
+OH,Wood County,41.465,-83.638,1,0.0
+OK,Bryan County,33.972,-96.403,1,0.01
+OK,Muskogee County,35.568,-95.512,1,0.11
+OK,Oklahoma County,35.467,-97.65,1,0.0
+OR,Clackamas County,45.319,-122.766,1,0.02
+OR,Jackson County,42.332,-122.88,1,0.0
+OR,Lane County,44.051,-123.093,1,0.0
+OR,Linn County,44.775,-122.616,1,0.0
+PA,Clearfield County,41.141,-78.097,1,0.0
+PA,Philadelphia County,39.96,-75.161,1,0.12
+PA,Pike County,41.465,-75.129,1,0.04
+PR,Guaynabo Municipio,18.417,-66.109,1,0.0
+PR,San Juan Municipio,18.447,-66.052,1,0.02
+SC,Aiken County,33.642,-81.844,1,0.0
+SC,Charleston County,32.965,-80.101,1,0.01
+SC,Greenville County,34.808,-82.343,1,0.0
+SC,Horry County,33.675,-78.944,1,0.09
+SC,Richland County,33.987,-81.031,1,0.0
+TN,Grainger County,36.328,-83.377,1,0.0
+TN,Hamilton County,35.032,-85.297,1,0.01
+TN,Henry County,36.327,-88.32,1,0.0
+TN,Roane County,35.93,-84.311,1,0.0
+TN,Rutherford County,35.993,-86.496,1,0.0
+TX,Carson County,35.293,-101.58,1,0.0
+TX,Dickens County,33.777,-100.869,1,0.0
+TX,Hood County,32.342,-97.731,1,0.0
+TX,Milam County,30.573,-97.08,1,0.0
+TX,Navarro County,31.97,-96.513,1,0.0
+TX,Wichita County,33.953,-98.525,1,0.04
+TX,Williamson County,30.488,-97.673,1,0.17
+UT,Uintah County,40.457,-109.529,1,0.01
+VA,Culpeper County,38.455,-77.978,1,0.0
+VA,Frederick County,39.018,-78.291,1,0.0
+VA,Harrisonburg city,38.463,-78.857,1,0.0
+VA,Lynchburg city,37.416,-79.143,1,0.0
+VT,Windham County,42.988,-72.552,1,0.0
+WA,Thurston County,46.941,-122.625,1,0.0
+WA,Whatcom County,48.757,-122.481,1,0.0
+WI,Calumet County,44.204,-88.345,1,0.06
+WI,Columbia County,43.638,-89.721,1,0.0
+WI,Dodge County,43.51,-88.817,1,0.0
+WI,Dunn County,44.877,-91.92,1,0.0
+WI,Marquette County,43.782,-89.575,1,0.01
+WI,Waukesha County,43.051,-88.217,1,0.05
+WV,Kanawha County,38.353,-81.696,1,0.0
+WV,Morgan County,39.631,-78.225,1,0.0
+WY,Campbell County,44.189,-105.61,1,0.01

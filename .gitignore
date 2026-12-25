@@ -9,4 +9,3 @@ venv/
 .pytest_cache/
 .mypy_cache/
 *.log
-data/cache/

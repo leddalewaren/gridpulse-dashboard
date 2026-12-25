@@ -1,201 +1,228 @@
-"""GridPulse CLI — gridpulse <command> [options]"""
+"""The command line: gridpulse <command> [options]"""
+
+from __future__ import annotations
+
+import sys
+from contextlib import contextmanager
+from pathlib import Path
 
 import click
+from rich import box
 from rich.console import Console
 from rich.table import Table
-from rich import box
+
+from . import __version__, fuels
+from ._time import age_text
+from .regions import EVERYWHERE
 
 console = Console()
+_region = click.option("--iso", default="all", show_default=True, help="A region such as caiso, or all")
+_csv = click.option("--csv", is_flag=True, help="Print plain CSV instead of a table")
 
 
-def _get_gp():
+@contextmanager
+def _grid(doing: str):
+    """A GridPulse client that is always closed. Trouble becomes one clear line, not a page of code."""
     from .client import GridPulse
-    return GridPulse()
+
+    try:
+        with GridPulse() as gp, Console(stderr=True).status(doing):
+            yield gp
+    except (RuntimeError, ValueError) as error:
+        Console(stderr=True).print(f"[red]{error}[/red]", highlight=False)
+        sys.exit(1)
+
+
+def _label(iso: str) -> str:
+    return EVERYWHERE[iso].label if iso in EVERYWHERE else str(iso).upper()
+
+
+def _show(df, table: Table, csv: bool) -> None:
+    if csv:
+        click.echo(df.to_csv(index=False), nl=False)
+    elif df.empty:
+        console.print("Nothing found.")
+    else:
+        console.print(table)
 
 
 @click.group()
-@click.version_option("0.1.0")
+@click.version_option(__version__)
 def main():
-    """GridPulse — US grid intelligence platform."""
+    """GridPulse: the U.S. power grid, live."""
 
 
 @main.command("fuel-mix")
-@click.option("--iso", default="all", show_default=True, help="ISO name or 'all'")
-@click.option("--hours", default=2, show_default=True, help="Hours of data to fetch")
-@click.option("--csv", is_flag=True, help="Output raw CSV")
+@_region
+@click.option("--hours", default=0, help="Hourly history from EIA instead of right now")
+@_csv
 def fuel_mix(iso, hours, csv):
-    """Real-time generation fuel mix by ISO."""
-    gp = _get_gp()
-    with console.status("Fetching fuel mix..."):
-        df = gp.fuel_mix(iso=iso, hours=hours)
-
-    if df.empty:
-        console.print("[red]No data returned.[/red]")
-        return
-
-    if csv:
-        click.echo(df.to_csv(index=False))
-        return
-
-    # Pivot to latest hour per ISO
-    latest = df.groupby("iso")["datetime"].max().reset_index(name="latest_dt")
-    df = df.merge(latest, on="iso").query("datetime == latest_dt")
-    pivot = df.pivot_table(index="fuel", columns="iso", values="mwh", aggfunc="sum").fillna(0)
-    pivot = pivot.round(0).astype(int)
-
-    table = Table(title=f"Fuel Mix — latest hour (MWh)", box=box.ROUNDED, show_lines=False)
-    table.add_column("Fuel", style="bold white")
-    for col in pivot.columns:
-        table.add_column(col.upper(), justify="right", style="cyan")
-
-    for fuel, row in pivot.iterrows():
-        table.add_row(str(fuel), *[f"{v:,}" for v in row])
-
-    console.print(table)
-    gp.close()
+    """What is generating power right now, by fuel (MW)."""
+    with _grid("Fetching generation...") as gp:
+        df = gp.fuel_mix(iso=iso, hours=hours) if hours else gp.generation_now(iso)
+    now = fuels.newest(df)
+    wide = now.pivot_table(index="fuel", columns="iso", values="mwh", aggfunc="sum")
+    wide = wide.loc[wide.sum(axis=1).sort_values(ascending=False).index]
+    table = Table(
+        title="Generation by fuel, MW",
+        box=box.ROUNDED,
+        caption=", ".join(f"{_label(i)}: {age_text(t)}" for i, t in now.groupby("iso")["datetime"].max().items()),
+    )
+    table.add_column("Fuel", style="bold")
+    for column in wide.columns:
+        table.add_column(_label(column), justify="right", style="cyan")
+    for fuel, row in wide.iterrows():
+        table.add_row(fuel, *["" if value != value else f"{value:,.0f}" for value in row])
+    _show(df, table, csv)
 
 
 @main.command("load")
-@click.option("--iso", default="all", show_default=True, help="ISO name or 'all'")
-@click.option("--csv", is_flag=True, help="Output raw CSV")
+@_region
+@_csv
 def load(iso, csv):
-    """Current demand and demand forecast by ISO."""
-    gp = _get_gp()
-    with console.status("Fetching load data..."):
+    """The newest hourly demand, against the operator's forecast and the record."""
+    with _grid("Fetching demand...") as gp:
         df = gp.load(iso=iso, hours=4)
-
-    if df.empty:
-        console.print("[red]No data returned.[/red]")
-        return
-
-    if csv:
-        click.echo(df.to_csv(index=False))
-        return
-
-    latest = df.groupby(["iso", "type"])["datetime"].max().reset_index(name="latest_dt")
-    df = df.merge(latest, on=["iso", "type"]).query("datetime == latest_dt")
-    df = df[["iso", "type", "mw"]].sort_values("mw", ascending=False)
-
-    table = Table(title="Load — latest hour (MW)", box=box.ROUNDED)
-    table.add_column("ISO", style="bold white")
-    table.add_column("Type", style="dim")
-    table.add_column("MW", justify="right", style="green")
-
-    for _, row in df.iterrows():
-        table.add_row(row["iso"].upper(), row["type"], f"{row['mw']:,.0f}")
-
-    console.print(table)
-    gp.close()
+    table = Table(title="Demand, MW", box=box.ROUNDED)
+    for name, side in (
+        ("Region", "left"),
+        ("Demand", "right"),
+        ("Forecast", "right"),
+        ("Of record", "right"),
+        ("Reading", "left"),
+    ):
+        table.add_column(name, justify=side)
+    demand = (
+        df[df["type"] == "Demand"].sort_values("datetime").groupby("iso").tail(1).sort_values("mw", ascending=False)
+    )
+    forecast = df[df["type"] != "Demand"].set_index(["iso", "datetime"])["mw"]
+    for row in demand.itertuples():
+        expected = forecast.get((row.iso, row.datetime))
+        table.add_row(
+            _label(row.iso),
+            f"{row.mw:,.0f}",
+            f"{expected:,.0f}" if expected else "",
+            f"{row.mw / EVERYWHERE[row.iso].record_mw:.0%}",
+            age_text(row.datetime),
+        )
+    _show(df, table, csv)
 
 
 @main.command("renewable")
-@click.option("--iso", default="all", show_default=True, help="ISO name or 'all'")
-def renewable(iso):
-    """Renewable generation percentage by ISO."""
-    gp = _get_gp()
-    with console.status("Computing renewable summary..."):
+@_region
+@_csv
+def renewable(iso, csv):
+    """Renewable and carbon-free share of what is running now."""
+    with _grid("Fetching generation...") as gp:
         df = gp.renewable_summary(iso=iso)
-
-    if df.empty:
-        console.print("[red]No data returned.[/red]")
-        return
-
-    table = Table(title="Renewable Generation — latest hour", box=box.ROUNDED)
-    table.add_column("ISO", style="bold white")
-    table.add_column("Total (GW)", justify="right")
-    table.add_column("Renewable %", justify="right", style="green")
-    table.add_column("Carbon-Free %", justify="right", style="cyan")
-
-    for _, row in df.iterrows():
-        pct = row["renewable_pct"]
-        color = "green" if pct >= 50 else "yellow" if pct >= 25 else "red"
+    table = Table(title="Share of generation", box=box.ROUNDED)
+    for name, side in (
+        ("Region", "left"),
+        ("Total GW", "right"),
+        ("Renewable", "right"),
+        ("Carbon-free", "right"),
+        ("CO2 lbs/MWh", "right"),
+        ("Reading", "left"),
+    ):
+        table.add_column(name, justify=side)
+    for row in df.itertuples():
         table.add_row(
-            row["iso"].upper(),
-            f"{row['total_mwh']/1000:.1f}",
-            f"[{color}]{pct}%[/{color}]",
-            f"{row['carbon_free_pct']}%",
+            _label(row.iso),
+            f"{row.total_mwh / 1000:.1f}",
+            f"{row.renewable_pct}%",
+            f"{row.carbon_free_pct}%",
+            f"{row.co2_lbs_mwh:,}",
+            age_text(row.datetime),
         )
+    _show(df, table, csv)
 
-    console.print(table)
-    gp.close()
+
+@main.command("prices")
+@_region
+@_csv
+def prices(iso, csv):
+    """The newest wholesale prices by zone or hub, $/MWh."""
+    with _grid("Fetching prices...") as gp:
+        df = gp.lmp(iso=iso)
+    table = Table(title="Wholesale prices, $/MWh", box=box.ROUNDED)
+    for name, side in (("Market", "left"), ("Zone", "left"), ("Price", "right"), ("Kind", "left"), ("Reading", "left")):
+        table.add_column(name, justify=side)
+    for row in df.itertuples():
+        table.add_row(_label(row.iso), row.zone, f"{row.lmp:,.2f}", row.market, age_text(row.datetime))
+    _show(df, table, csv)
 
 
 @main.command("queue")
-@click.option("--iso", default="all", show_default=True)
-@click.option("--tech", default=None, help="solar, wind, bess, gas, nuclear, hydro")
+@_region
+@click.option("--tech", default=None, help="solar, wind, battery, gas, nuclear, hydro")
 @click.option("--min-mw", default=0.0, show_default=True, type=float)
-@click.option("--stats", is_flag=True, help="Show aggregate stats only")
-@click.option("--csv", is_flag=True, help="Output raw CSV")
+@click.option("--stats", is_flag=True, help="Totals only")
+@_csv
 def queue(iso, tech, min_mw, stats, csv):
-    """Interconnection queue analytics."""
-    gp = _get_gp()
-    with console.status("Downloading queue data (this may take 20-30 seconds)..."):
+    """Projects waiting to connect to the grid."""
+    with _grid("Downloading the operators' lists (up to 30 seconds)...") as gp:
         df = gp.queue(iso=iso, tech=tech, min_mw=min_mw)
-
-    if df.empty:
-        console.print("[red]No queue data returned.[/red]")
-        return
-
-    if csv:
-        click.echo(df.to_csv(index=False))
-        return
-
-    if stats:
-        s = gp._queue.stats(df)
-        console.print(f"\n[bold]Queue Stats[/bold]")
-        console.print(f"  Total MW in queue: [green]{s.get('total_mw', 0):,.0f} MW[/green]")
-        console.print(f"  Total projects:    {s.get('total_projects', 0):,}")
-        console.print()
-        if "by_technology" in s:
-            t = Table(title="By Technology", box=box.SIMPLE)
-            t.add_column("Technology")
-            t.add_column("Projects", justify="right")
-            t.add_column("Total MW", justify="right", style="green")
-            for row in s["by_technology"][:10]:
-                t.add_row(row["technology"], str(row["projects"]), f"{row['total_mw']:,.0f}")
-            console.print(t)
-        gp.close()
-        return
-
-    table = Table(title=f"Interconnection Queue ({len(df)} projects)", box=box.ROUNDED)
-    table.add_column("ISO", style="dim")
-    table.add_column("Technology", style="bold white")
-    table.add_column("MW", justify="right", style="green")
-    table.add_column("State")
-    table.add_column("Status", style="dim")
-    table.add_column("Queue Date")
-
-    for _, row in df.head(50).iterrows():
-        qdate = str(row.get("queue_date", ""))[:10] if pd.notna(row.get("queue_date")) else ""
-        table.add_row(
-            str(row.get("iso", "")).upper(),
-            str(row.get("technology", "")),
-            f"{row.get('capacity_mw', 0):,.0f}",
-            str(row.get("state", "")),
-            str(row.get("status", ""))[:20],
-            qdate,
+        totals = gp.projects.stats(df)
+    if stats and not csv:
+        console.print(
+            f"\n[bold]{totals.get('total_projects', 0):,}[/bold] projects, "
+            f"[bold]{totals.get('total_mw', 0) / 1000:,.0f} GW[/bold]\n"
         )
-
-    console.print(table)
-    if len(df) > 50:
-        console.print(f"[dim]Showing 50 of {len(df)} projects. Use --csv for full export.[/dim]")
-    gp.close()
+        for title, name, rows in (("By technology", "technology", "by_technology"), ("By region", "iso", "by_iso")):
+            table = Table(title=title, box=box.SIMPLE)
+            for heading, side in (
+                (name.capitalize() if name != "iso" else "Region", "left"),
+                ("Projects", "right"),
+                ("GW", "right"),
+            ):
+                table.add_column(heading, justify=side)
+            for row in totals.get(rows, [])[:10]:
+                table.add_row(
+                    _label(row[name]) if name == "iso" else row[name],
+                    f"{row['projects']:,}",
+                    f"{row['total_mw'] / 1000:,.1f}",
+                )
+            console.print(table)
+        return
+    table = Table(title=f"{len(df):,} projects" + (", largest 50 shown" if len(df) > 50 else ""), box=box.ROUNDED)
+    for name, side in (
+        ("Region", "left"),
+        ("Project", "left"),
+        ("Technology", "left"),
+        ("MW", "right"),
+        ("State", "left"),
+        ("Status", "left"),
+        ("Queued", "left"),
+    ):
+        table.add_column(name, justify=side)
+    text = lambda value, length=40: "" if value is None or value != value else str(value)[:length]
+    for row in df.head(50).to_dict("records"):
+        table.add_row(
+            _label(row["iso"]),
+            text(row.get("project")),
+            text(row.get("technology")),
+            f"{row['capacity_mw']:,.0f}",
+            text(row.get("state")),
+            text(row.get("status"), 24),
+            text(row.get("queue_date"), 10),
+        )
+    _show(df, table, csv)
 
 
 @main.command("serve")
 @click.option("--port", default=8000, show_default=True)
-@click.option("--host", default="127.0.0.1", show_default=True)
+@click.option("--host", default="127.0.0.1", show_default=True, help="0.0.0.0 opens it to your whole network")
 def serve(port, host):
-    """Launch the GridPulse web dashboard."""
-    import uvicorn
-    import sys
-    import os
+    """Start the page in your browser's reach."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))  # `web` sits beside this package
+    from .client import GridPulse
 
-    sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
-    from web.app import create_app
-    from gridpulse.client import GridPulse
+    try:
+        gp = GridPulse()
+    except ValueError as error:
+        raise click.ClickException(str(error)) from None
+    gp.serve(host=host, port=port)
 
-    gp = GridPulse()
-    app = create_app(gp)
-    console.print(f"[green]GridPulse dashboard running at http://{host}:{port}[/green]")
-    uvicorn.run(app, host=host, port=port)
+
+if __name__ == "__main__":
+    main()

@@ -1,147 +1,94 @@
-"""
-NOAA/NWS severe weather alert client.
+"""Weather warnings that matter to power grids, from the U.S. National Weather Service. Free, no key."""
 
-Free, no API key required. https://api.weather.gov/
-Alerts are fetched and cached every 5 minutes.
+from __future__ import annotations
 
-Maps NWS event types to congestion bonus risk scores (0–10) and
-identifies which ISOs are covered by active alerts.
-"""
+import pandas as pd
 
-import time
-from ._http import RetryClient
+from ._cache import Cache
+from ._http import Source, readable
+from ._time import utc_now
+from .regions import REGIONS
+from .states import STATE_NAMES
 
-_NWS_BASE = "https://api.weather.gov"
-_ALERT_TTL = 300  # 5-minute cache
+URL = "https://api.weather.gov/alerts/active"
 
-_alerts_cache: dict = {"data": None, "ts": 0.0}
-
-# Primary states in each ISO's service territory
-ISO_STATES: dict[str, list[str]] = {
-    "nyiso": ["NY"],
-    "isone": ["ME", "NH", "VT", "MA", "RI", "CT"],
-    "pjm":   ["PA", "NJ", "DE", "MD", "VA", "WV", "OH", "IN", "MI", "IL", "KY"],
-    "miso":  ["ND", "SD", "MN", "WI", "MI", "IN", "IL", "MO", "IA", "NE",
-              "AR", "LA", "MS", "MT"],
-    "ercot": ["TX"],
-    "spp":   ["KS", "OK", "NE", "WY", "NM", "SD"],
-    "caiso": ["CA"],
-    "bpa":   ["OR", "WA", "ID"],
+# The warnings that can strain a grid, and how. The names are the service's own (api.weather.gov/alerts/types).
+# In 2024 and 2025 it renamed several: "Wind Chill Warning" is now "Extreme Cold Warning", for example.
+_HEAT, _COLD = "air conditioning pushes demand up", "heating pushes demand up, and gas supply can freeze"
+_ICE, _WIND = "snow and ice can bring down power lines", "wind can bring down power lines"
+EVENTS = {
+    "Extreme Heat Warning": _HEAT,
+    "Extreme Heat Watch": _HEAT,
+    "Extreme Cold Warning": _COLD,
+    "Extreme Cold Watch": _COLD,
+    "Ice Storm Warning": _ICE,
+    "Blizzard Warning": _ICE,
+    "Winter Storm Warning": _ICE,
+    "Winter Storm Watch": _ICE,
+    "High Wind Warning": _WIND,
+    "High Wind Watch": _WIND,
+    "Hurricane Warning": _WIND,
+    "Hurricane Watch": _WIND,
+    "Tropical Storm Warning": _WIND,
+    "Red Flag Warning": "fire weather, so utilities may switch off lines",
 }
 
-# Event type → bonus risk score (0–10) added to the base congestion score.
-# Reflects how severely each alert type historically stresses grid capacity.
-EVENT_SCORES: dict[str, float] = {
-    # ── Extreme heat ──────────────────────────────────────────────────────
-    "Excessive Heat Warning":        10.0,
-    "Extreme Heat Advisory":         10.0,
-    "Heat Emergency":                10.0,
-    "Heat Advisory":                  6.0,
-    "Red Flag Warning":               5.0,   # fire + heat; CAISO/BPA
-    # ── Winter / cold ─────────────────────────────────────────────────────
-    "Blizzard Warning":               9.0,
-    "Winter Storm Warning":           8.0,
-    "Wind Chill Warning":             8.0,
-    "Ice Storm Warning":              8.0,
-    "Hard Freeze Warning":            6.0,
-    "Freeze Warning":                 4.0,
-    "Winter Storm Watch":             5.0,
-    "Freezing Rain Advisory":         5.0,
-    "Wind Chill Advisory":            4.0,
-    "Freeze Watch":                   3.0,
-    # ── High wind (renewable impact + line outage risk) ───────────────────
-    "High Wind Warning":              5.0,
-    "High Wind Watch":                3.0,
-    "Wind Advisory":                  2.0,
-    # ── Severe convective ─────────────────────────────────────────────────
-    "Tornado Warning":                6.0,
-    "Tornado Watch":                  4.0,
-    "Severe Thunderstorm Warning":    4.0,
-    "Severe Thunderstorm Watch":      3.0,
-    # ── Flooding / fog (minor) ─────────────────────────────────────────────
-    "Flash Flood Warning":            3.0,
-    "Dense Fog Advisory":             2.0,
-}
+_cache = Cache(ttl=300)
 
 
-class NWSClient:
-    """NOAA/NWS active severe weather alert client — no auth required."""
+class NWSClient(Source):
+    name = "The National Weather Service"
 
-    def __init__(self):
-        self._http = RetryClient(
-            timeout=15,
-            headers={
-                "User-Agent": "GridPulse/0.1 (grid intelligence research)",
-                "Accept": "application/geo+json",
-            },
-        )
-
-    def active_alerts_by_state(self) -> dict[str, list[dict]]:
+    def by_state(self) -> pd.DataFrame:
         """
-        Fetch all active US alerts, grouped by 2-letter state code.
-        Returns {state: [{"event": str, "severity": str}, ...]}
-        Cached 5 minutes.
+        Active warnings and watches by state. A watch means "possible", a warning "expected or happening".
+
+        Columns: state, event, why, areas (number of counties or forecast zones), until (UTC). No rows means
+        no warnings.
         """
-        global _alerts_cache
-        now = time.monotonic()
-        if _alerts_cache["data"] is not None and (now - _alerts_cache["ts"]) < _ALERT_TTL:
-            return _alerts_cache["data"]
+        # A quiet day is a real answer, but the cache takes an empty table for a failure. So it stores a list.
+        rows = _cache.get("active", readable(self.name, lambda: [self._active()]))[0]
+        rows = [row for row in rows if row["until"] > utc_now()]  # an old copy can hold some that have ended
+        return pd.DataFrame(rows, columns=["state", "event", "why", "areas", "until"])
 
-        try:
-            resp = self._http.get(
-                f"{_NWS_BASE}/alerts/active",
-                params={"status": "actual", "limit": 500},
-            )
-            resp.raise_for_status()
-            features = resp.json().get("features", [])
-        except Exception:
-            # Return stale on error — alerts are rarely needed but shouldn't crash
-            return _alerts_cache["data"] or {}
-
-        by_state: dict[str, list[dict]] = {}
-        for feat in features:
-            props = feat.get("properties", {})
-            event = props.get("event", "")
-            severity = props.get("severity", "")
-            if not event or event == "Test Message":
+    def _active(self) -> list[dict]:
+        answer = self._http.get(URL, params={"status": "actual", "event": ",".join(EVENTS)})
+        found: dict[tuple[str, str], dict[str, pd.Timestamp]] = {}  # (state, event) -> {area: until}
+        for feature in answer.json()["features"]:
+            alert = feature.get("properties") or {}
+            until = alert.get("ends") or alert.get("expires")
+            if alert.get("event") not in EVENTS or alert.get("messageType") == "Cancel" or not until:
                 continue
-            ugc = props.get("geocode", {}).get("UGC", [])
-            states = list({a[:2] for a in ugc if len(a) >= 2 and a[:2].isalpha()})
-            for state in states:
-                by_state.setdefault(state, []).append({"event": event, "severity": severity})
+            end = pd.to_datetime(until, utc=True).tz_localize(None)
+            for area in (alert.get("geocode") or {}).get("UGC") or []:  # "OHC049": state, kind, number
+                if area[:2] not in STATE_NAMES:  # "GMZ033" is the sea off Florida
+                    continue
+                areas = found.setdefault((area[:2], alert["event"]), {})
+                areas[area] = max(end, areas.get(area, end))
+        return [
+            {"state": state, "event": event, "why": EVENTS[event], "areas": len(areas), "until": max(areas.values())}
+            for (state, event), areas in found.items()
+        ]
 
-        _alerts_cache["data"] = by_state
-        _alerts_cache["ts"] = now
-        return by_state
-
-    def iso_scores(self) -> dict[str, dict]:
+    def alerts(self) -> pd.DataFrame:
         """
-        Per-ISO severe weather bonus scores (0–10) and active event labels.
-        Returns {iso: {"score": float, "events": [str, ...]}}
+        The same by grid region, for the states each main region serves, widest first.
+
+        Columns: iso, event, why, states ("OH, PA"), areas, until (UTC). A warning in a state that belongs to
+        two regions shows up for both.
         """
-        by_state = self.active_alerts_by_state()
-        result: dict[str, dict] = {}
-        for iso, states in ISO_STATES.items():
-            events: list[str] = []
-            max_score = 0.0
-            for state in states:
-                for alert in by_state.get(state, []):
-                    ev = alert["event"]
-                    score = EVENT_SCORES.get(ev, 0.0)
-                    if score > 0:
-                        events.append(ev)
-                        max_score = max(max_score, score)
-            result[iso] = {
-                "score":  round(max_score, 1),
-                "events": sorted(set(events)),
-            }
-        return result
-
-    def close(self):
-        self._http.close()
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *args):
-        self.close()
+        states, rows = self.by_state(), []
+        for key, region in REGIONS.items():
+            for event, group in states[states["state"].isin(region.states)].groupby("event"):
+                rows.append(
+                    {
+                        "iso": key,
+                        "event": event,
+                        "why": EVENTS[event],
+                        "states": ", ".join(sorted(group["state"])),
+                        "areas": int(group["areas"].sum()),
+                        "until": group["until"].max(),
+                    }
+                )
+        rows.sort(key=lambda row: -row["areas"])
+        return pd.DataFrame(rows, columns=["iso", "event", "why", "states", "areas", "until"])

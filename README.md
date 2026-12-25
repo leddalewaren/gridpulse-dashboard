@@ -8,51 +8,90 @@ It pulls live demand, generation, prices and weather for the seven U.S. grid mar
 
 This was a team project at Dartmouth in 2026. I interviewed six utility operators and energy traders before we settled on a first version. Their daily reports had gaps, so we built live numbers before forecasts. Most of the code is mine, written with Claude Code. It's a prototype, and we handed it back to the school when the team graduated. This is a clean copy of a private repo, so the history here is short.
 
-![Risk score by market for the next 48 hours, each in its own local time](docs/risk-score.png)
+Version 0.2, from December 2026, is a rebuild with Claude Code. It replaced the numbers we had set by hand with measured ones, and it added the tests.
+
+![One region in detail: demand with a 48-hour forecast, what is running, and prices](docs/region.png)
 
 ## Run it
 
-You need Python 3.10 or newer and a free key from the [U.S. Energy Information Administration](https://www.eia.gov/opendata/).
+You need a free key from the [U.S. Energy Information Administration](https://www.eia.gov/opendata/) (EIA) and Python 3.10 or newer. `python3 --version` says which one you have. The one that comes with a Mac is older, so get a new one from [python.org](https://www.python.org/downloads/).
 
 ```bash
 git clone https://github.com/leddalewaren/gridpulse-dashboard.git
 cd gridpulse-dashboard
+python3 -m venv .venv && source .venv/bin/activate      # Windows: py -m venv .venv, then .venv\Scripts\activate
 pip install -e .
-cp .env.example .env      # then put your key in .env
+cp .env.example .env      # then put your key in it. On a Mac, open -e .env opens the file, which Finder hides
 python web/app.py         # http://127.0.0.1:8000
 ```
 
-Only the EIA key is required. Without the others, the prices for that market or the agent stay off, and the rest still works.
+Only the EIA key is required. The agent needs a Claude API key. PJM and New England need free accounts for their prices, and until they are set the page says how to get one. Everything else works without them.
 
 There's a command line too:
 
 ```bash
 gridpulse fuel-mix --iso caiso
+gridpulse prices --iso nyiso
 gridpulse renewable
 gridpulse queue --tech solar --stats
 ```
 
-## How it fits together
+If something on the page stays empty, `python scripts/check_sources.py` asks every source once and says which one has the problem.
 
-| File | What it does |
-|---|---|
-| `gridpulse/_http.py` | One HTTP client for everything. It tries a request up to three times and waits longer each time. |
-| `gridpulse/eia.py` | Federal demand, generation and gas data, cached for five minutes. If the API goes down it returns the last good copy. |
-| `gridpulse/caiso.py`, `nyiso.py`, `pjm.py`, ... | One client for each grid operator. PJM allows six requests a minute, so its prices have a 15-second cache of their own. |
-| `gridpulse/client.py` | The `GridPulse` object. The page, the command line and the agent all go through it. |
-| `gridpulse/forecasting.py` | A risk score from 0 to 100 for each market and hour. The weights are set by hand, so it ranks hours. It doesn't predict a price. |
-| `gridpulse/demand_model.py` | A 36-hour demand forecast from the usual shape of the day and the temperature. |
-| `gridpulse/query_engine.py` | The agent. |
-| `web/` | A FastAPI backend and the page, in JavaScript. |
+The page is open to your own computer only. `gridpulse serve --host 0.0.0.0` opens it to others. The agent is off then, because every question costs money, and a line in `.env` turns it on.
+
+## Where the numbers come from
+
+| What | Source | How old |
+|---|---|---|
+| Demand | EIA, and the operator's own numbers for California | 1 to 3 hours, under one in California |
+| Generation | the operators' own feeds for California, Texas, New York, the Midwest, the Great Plains and Bonneville, EIA for the rest | minutes, or a day from EIA |
+| Prices | the operators' own feeds | minutes. PJM publishes a day later |
+| Projects waiting to connect | six operators' public queue lists | days to a month |
+| Planned plants, retail prices, gas | EIA | days to two months |
+| Weather and warnings | Open-Meteo and the National Weather Service | minutes |
+
+The page and the agent say how old their numbers are, and old ones are marked. When a source fails, its last numbers stay for a few hours, with their age. After that the page says what is missing. It doesn't fill the gap with a guess.
+
+EIA does. Until a region's reading arrives, it lists the operator's forecast as demand, and when a feed stops, it repeats old numbers, once for eleven days. GridPulse recognizes both and leaves them out. EIA also counts the charging of California's batteries as demand, which at noon is about a third of what it shows. That's why California's demand comes from its grid operator.
+
+The national total is EIA's sum of all utilities, corrected by the same amounts. If a region has no reading for an hour, the total holds an estimate for it, mostly from the operator's forecast.
+
+## The demand forecast
+
+EIA publishes the grid operators' own forecasts, but only until midnight. GridPulse makes its own for the next 48 hours, for the whole country and eight regions. It's a regression on the last 56 days: hour of the day, kind of day, and the temperature and sunlight in 42 cities. It is refitted every time from the newest data. Thanksgiving, Christmas and seven other days follow curves learned from the past eight years.
+
+`scripts/backtest.py` replays the past year with what was known at each moment, weather forecasts included. For the whole country the forecast was off by 1.9% on average for the first 24 hours. The operators' own, added up, were off by 2.1%, and "same as yesterday" by 3.5%. In the Midwest GridPulse did better than the operator (1.9% against 2.6%), in Texas worse (2.4% against 1.8%). The hardest region is New England, with 4.1%.
+
+`scripts/holidays.py` learns the special days and tests them on years it hasn't seen. On those days, the error for the whole country fell from 3.3% to 2.3%.
 
 ## The agent
 
 It's a tool loop on the Claude API with seven tools: demand, demand forecast, prices, fuel mix, weather, a renewables summary and the interconnection queue. It can go around eight times at most, and if it isn't done by then it says so.
 
-A tool that fails sends its error back as the result, so the model can try something else or say what's missing. Every answer comes back with the tools it called and the inputs it used, and the page prints the tools under the answer.
+A tool that fails sends its error back as the result, so the model can try something else or say what's missing. The tools do the arithmetic, convert the times and say how old each reading is, because that's where the first version went wrong. It called day-old wind "current" and once slipped a decimal place.
+
+After each answer, code compares the figures in it with the tool results. If one isn't there and doesn't follow from them, the answer goes back once for a correction. The page prints the tools, the age of their data and the result of that check under the answer. Figures that only the question or an earlier answer has are listed as repeated. When figures in real answers were made wrong on purpose, the check caught about 9 in 10.
+
+## How it fits together
+
+| File | What it does |
+|---|---|
+| `gridpulse/_http.py`, `_cache.py` | One way to ask every source: three tries, then a clear error. The last good copy stays for a while if a source goes down. |
+| `gridpulse/eia.py` | Federal demand, forecasts and generation. |
+| `gridpulse/caiso.py`, `nyiso.py`, `pjm.py`, ... | One client for each grid operator. |
+| `gridpulse/queue.py` | Turns six different queue lists into one table. |
+| `gridpulse/regions.py` | Names, clocks and record demand of every region, in one place. |
+| `gridpulse/client.py` | The `GridPulse` object. The page, the command line and the agent all go through it. |
+| `gridpulse/demand_model.py`, `holidays.py` | The demand forecast. Its measured error is in `backtest.json`. |
+| `gridpulse/intelligence.py` | The "What stands out" list. Fixed rules, no AI. |
+| `gridpulse/query_engine.py`, `tools.py`, `checks.py` | The agent, its tools and the check of its figures. |
+| `web/` | A FastAPI backend and the page, in plain JavaScript without libraries. |
+
+`pip install pytest`, then `pytest`, runs more than 500 tests in seconds, without the internet.
 
 ## What I'd fix next
 
-- The prompt tells the agent to call a tool before it answers and never guess at a number. Nothing in the loop checks that it did.
-- The demand forecast has a step that compares the last three days with the week before. It needs ten days of history and only gets seven, so for now it does nothing.
-- There are no automated tests.
+- PJM's queue is missing, because PJM offers no file that a program can download.
+- New England's forecast has the largest error, probably because so much solar power there sits on roofs, where no meter tells the operator how much it makes.
+- The check on the agent's answers looks at figures. It misses some, and it doesn't notice a wrong explanation.

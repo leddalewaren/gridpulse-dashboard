@@ -1,0 +1,18 @@
+BPA Balancing Authority Load & Total VER
+at 5-minute intervals, last 7 days
+Dates: 18Dec2026 - 25Dec2026 (last updated 24Dec2026 17:46:31) Pacific Time
+Based on 5-min MW readings from the BPA SCADA system for points 45583, 177167, 79682, 164377, 45581, 70681
+
+This represents loads and resources in BPA's Balancing Authority (BA) including some that are not BPA's.
+It does not include BPA loads served by transfer, scheduled out of region,
+or scheduled to customers with their own BAs such as Seattle and Tacoma
+
+Date/Time       	Load	VER	Hydro	Fossil/Biomass	Interchange	Nuclear
+12/18/2026 00:00	7384	1352	4805	925	884	1145
+12/18/2026 00:05	7421	1401	4874	927	969	1149
+12/24/2026 17:35	8843	1746	6952	1060	2104	1147
+12/24/2026 17:40	8873	1735	6970	1061	2081	1147
+12/24/2026 17:45	8847	1754	7044	1061	2203	1150
+12/24/2026 17:50						
+12/24/2026 17:55						
+12/24/2026 18:00						

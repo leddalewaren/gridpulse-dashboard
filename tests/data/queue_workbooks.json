@@ -1,0 +1,171 @@
+{
+"caiso": {
+"Grid GenerationQueue": [
+[null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,"Report Run Date: 12/24/2026"],
+[null,null,null,null,null,"The California ISO Controlled Grid Generation Queue for All: Active"],
+[null,null,null,null,null,null,"Generating Facility",null,null,null,null,null,"MWs",null,null,null,"Deliverability\nStatus",null,null,null,"Location",null,"Point of Interconnection",null,null,null,null,null,"Study Availability"],
+["Project Name","Queue Position","Interconnection Request\nReceive Date","Queue Date","Application Status","Study\nProcess","Type-1","Type-2","Type-3","Fuel-1","Fuel-2","Fuel-3","MW-1","MW-2","MW-3","Net MWs to Grid","Full Capacity, Partial or Energy Only (FC/P/EO)","TPD Allocation Percentage","Off-Peak Deliverability and Economic Only","TPD Allocation Group","County","State","Utility","PTO Study Region","Station or Transmission Line","Proposed\nOn-line Date\n(as filed with IR)","Current\nOn-line Date","Suspension Status","Feasibility Study or Supplemental Review","System Impact Study or \nPhase I Cluster Study","Facilities Study (FAS) or \nPhase II Cluster Study","Optional Study\n(OS)","Interconnection Agreement \nStatus"],
+["MONTEZUMA (HIGH WINDS III)",22,"@2003-11-18 00:00","@2003-11-18 08:00","ACTIVE","AMEND 39","Wind Turbine","Storage",null,"Wind Turbine","Battery",null,38,38,null,38,"Partial Capacity",50,"Off-Peak Deliverability","Group D","SOLANO","CA","PGAE","Northern","Birds Landing 230 kV","@2005-06-30 07:00","@2024-04-01 07:00",null,null,"Complete","Complete",null,"Executed"],
+["BLUEWATER RENEWABLE ENERGY STORAGE",72,"@2005-04-26 00:00","@2005-06-21 07:00","ACTIVE","Serial LGIP","Storage",null,null,"Pumped-Storage hydro",null,null,500,null,null,500,"Full Capacity",null,null,null,"RIVERSIDE","CA","SDGE","SDGE","Proposed Lee Lake Substation 500 kV","@2008-12-31 08:00","@2028-12-31 08:00",null,"Waived","Complete","Re-Study","None","Executed"],
+["ARES NEVADA ",1064,"@2014-04-30 00:00","@2014-04-30 07:00","ACTIVE","C07","Storage",null,null,"Gravity via Rail",null,null,44,null,null,44,"Energy Only",null,null,null,"NYE","NV","GLW","EOP","Gamebird Substation 230 kV","@2017-01-01 08:00","@2027-01-08 08:00",null,"NA","Complete","Complete","NA","Executed"],
+["POTENTIA-VIRIDI",1702,"@2020-04-13 00:00","@2020-04-15 07:00","ACTIVE","C13","Wind Turbine","Photovoltaic","Storage","Wind Turbine","Solar","Battery",408.8,410.04,405.9,400,"Full Capacity",null,"Off-Peak Deliverability","Group 3","SAN JOAQUIN","CA","PGAE","Northern","Tesla 500 kV","@2024-12-15 08:00","@2028-05-11 07:00",null,"NA","Complete","Complete","NA","Executed"],
+["VULCAN",1534,"@2018-04-11 00:00","@2018-04-16 07:00","ACTIVE","C11","Storage","Photovoltaic",null,"Battery","Solar",null,250,250,null,250,"Energy Only",null,"Off-Peak Deliverability","Group B","MARICOPA","AZ","SDGE","SDGE","Hassayampa Common Bus 500 kV","@2021-05-01 07:00","@2027-12-31 08:00",null,"NA","Complete","Complete","NA"],
+["AIR STATION 1",1568,"@2019-04-16 00:00","@2019-04-15 07:00","ACTIVE","C12","Photovoltaic","Storage",null,"Solar","Battery",null,21.05,21.05,null,40,"Energy Only",null,"Off-Peak Energy Only",null,"KINGS","CA","PGAE","Fresno","Henrietta-Lemoore NAS 70 kV","@2021-12-31 08:00","@2021-12-31 08:00",null,"NA","Complete","Complete","NA","In Progress"],
+[],
+[],
+[null,null,"Legend:","● Study Process Key:  Active=project is in study through Construction phases; Complete=project is in Commercial Operation, Withdrawn=project is withdrawn"],
+[null,null,null,"● Study Process Key:  A39=Amendment 39 Procedures (Appendix W), Serial=Standard Large Generator Interconnection Procedures (Appendix U), SGIP=Small Generator Interconnection Procedure (Appendix S), Numbered Clusters=Large Generator Interconnection Procedures in a Queue Cluster Window (Appendix Y), TC=Transition Cluster (Appendix 2 to Appendix Y), ISP=Independent Study Process (Appendix Y), FT=Fast Track (Appendix Y)"],
+[null,null,null,"● Generating Facility Type Key:  CC=Combined Cycle, CT=Combustion Turbine, FC=Fuel Cell, H=Hydro, PS=Pump Storage, PV=Photovoltaic, RE=Reciprocating Engine, ST= Steam Turbine, STH=Solar Thermal, STR=Storage, WT=Wind Turbine"],
+[null,null,null,"● Generating Facility Fuel Key:  B=Biofuel, BAT=Battery, C=Coal, G=Geothermal, FW=Flywheel, HR=Heat Recovery, NG=Natural Gas, NU=Nuclear, O=Fuel Oil, S=Solar, W=Wind, WTR=Water"],
+[],
+["The contents of these pages are subject to change without notice.  Decisions based on information contained within the California ISO's web site are the visitor's sole responsibility."]
+],
+"Completed Generation Projects": [
+[null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,"Report Run Date: 12/24/2026"],
+[null," ",null,null,"The California ISO Controlled Grid Generation Queue for All: Completed"],
+[null,null,null,null,null,null,"Generating Facility",null,null,null,null,null,"MWs",null,null,null,"Deliverability\nStatus",null,null,null,"Location",null,"Point of Interconnection",null,null,null,null,"Study Availability"],
+["Project Name","Queue Position","Interconnection Request\nReceive Date","Queue Date","Application Status","Study\nProcess","Type-1","Type-2","Type-3","Fuel-1","Fuel-2","Fuel-3","MW-1","MW-2","MW-3","Net MWs to Grid","Full Capacity, Partial or Energy Only (FC/P/EO)","TPD Allocation Percentage","Off-Peak Deliverability and Economic Only","TPD Allocation Group","County","State","Utility","PTO Study Region","Station or Transmission Line","Proposed\nOn-line Date\n(as filed with IR)","Actual\nOn-line Date","Feasibility Study or Supplemental Review","System Impact Study or \nPhase I Cluster Study","Facilities Study (FAS) or \nPhase II Cluster Study","Optional Study\n(OS)","Interconnection Agreement \nStatus"],
+["OTAY MESA GENERATING PROJECT","1A","@1999-11-01 00:00","@1999-11-01 08:00","COMPLETED","Pre- Amend. 39","Combined Cycle",null,null,"Natural Gas",null,null,550,null,null,550,null,null,"Off-Peak Deliverability",null,"SAN DIEGO","CA","SDGE",null,"Otay Mesa Switchyard 230 kV","@2002-03-01 08:00","@2009-10-02 07:00",null,"Complete","Complete",null,"Executed"]
+]
+},
+"ercot": {
+"Project Details - Large Gen": [
+[],
+[],
+[],
+[],
+[],
+[],
+["GIM Project Details - Large Generators"],
+[],
+["NOTES:"],
+["Due to Protocol confidentiality provisions, only those projects for which a Full Interconnection Study has been requested are included."],
+[],
+["Excludes projects that have a status of Inactive (status = INA)."],
+[],
+["The megawatt capacities for projects identified as repowering are reported on a net change basis with respect to the original capacity amount, and thus may have zero or"],
+["negative values. For projects where increased self-serve load is part of the interconnection studies, the reported capacity is the maximum net MW available to the grid."],
+[],
+["The construction start date is the date physical on-site work of a significant nature (such as excavation for footings or foundations or pouring of concrete for foundations) "],
+["has begun and is on-going. Additionally, major equipment items (such as turbines or step-up transformers) are on-site, in route to the site, or being manufactured under a "],
+["binding contract with significant financial commitments. The construction end date is the date when all plant systems are ready for commissioning/startup activities. Note"],
+["that the reporting of Construction Start and End Dates will not begin until ERCOT's online GIM system is available to project developers for data entry."],
+[],
+["Blank cells on Air Permit, GHG Permit and Water Availability indicate the emission permits/proof of water supplies are required but have not been obtained or reported to ERCOT yet."],
+[],
+["A developer may split a project into two or more additional projects with different INR numbers during the interconnection request process. Due to current RIOO interface limitations, "],
+["the new projects do not inherit certain milestone dates entered for the original project. As a result, dates may be blank even though the milestones have been met. "],
+[],
+["A “1-1-1900” date is used to signify that an actual date for a project milestone is not available. This typically occurs for project data migrated from the legacy GINR database to the RIOO system."],
+[],
+[],
+["Project Attributes",null,null,null,null,null,null,null,null,null,null,"    Changes from Last Report","GIM Project Milestone Dates"],
+["INR","Project Name","GIM Study Phase","Interconnecting Entity","POI Location","County","CDR Reporting Zone","Projected COD","Fuel","Technology","Capacity (MW)",null,null,"Screening Study Started","Screening Study Complete","FIS Requested","FIS Approved","Economic Study Required","IA Signed",null,"Air Permit","GHG Permit","Water Availability","Meets Planning","Meets All Planning",null,"Construction Start","Construction End","Approved for Energization","Approved for Synchronization","Comment"],
+[null,null,null,null,null,null,null,null,null,null,null,"Change indicators: Proj Name, MW","Approval Date for",null,null,null,null,null,null,"Financial Security ",null,null,null,"Guide Section 6.9(1) ","Guide Section 6.9","Meets Planning Guide"],
+[null,null,null,null,null,null,null,null,null,null,null,"Size, COD, SFS/NtP, FIS Request,","Submission of Proof of ",null,null,null,null,null,null,"and Notice to ",null,null,null,"Requirements for ","Requirements for "," QSA (Section 5.9) "],
+[null,null,null,null,null,null,null,null,null,null,null,"Status Change INA-to-PLN","Site Control",null,null,null,null,null,null,"Proceed Provided",null,null,null,"Inclusion in Planning ","Inclusion in Planning","Prerequisites"],
+[null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,"Models","Models"],
+["15INR0064b","Harald (BearKat Wind B)","SS Completed, FIS Completed, IA","McCrae Wind Energy II, LLC","59903 Bearkat 345kV","Glasscock","WEST","@2026-12-03 00:00","WIN","WT",162.1,null,null,"@2013-11-27 00:00","@2014-01-27 00:00","@2014-04-15 00:00","@2017-09-27 00:00","No","@2018-05-30 00:00","Yes","Not Required","Not Required","Not Required","@2018-05-30 00:00","@2018-09-19 00:00","@2019-01-22 00:00",null,null,"@2020-02-10 00:00","@2020-05-12 00:00"],
+["16INR0049","Nazareth Solar","SS Completed, FIS Completed, IA","TX Nazareth Solar, LLC","tap 345kV 23914 Tule Canyon - 23912 Ogallala C2","Castro","PANHANDLE","@2027-08-31 00:00","SOL","PV",203,null,"@2014-07-07 00:00","@2014-06-19 00:00","@2014-07-25 00:00","@2014-07-01 00:00","@2025-07-29 00:00","No","@2026-03-05 00:00","Yes","Not Required","Not Required","Not Required","@2024-03-22 00:00","@2026-10-30 00:00","@2026-10-30 00:00"],
+["18INR0064","Silver Star repower","SS Completed, FIS Completed, IA","Silver Star I Power Partners, LLC","1642 Flat Creek 138kV","Eastland","NORTH","@2026-12-31 00:00","WIN","WT",-7.2,null,"@2017-07-06 00:00","@2017-04-05 00:00","@2017-05-08 00:00","@2017-07-06 00:00","@2018-04-26 00:00","No","@2018-10-16 00:00","Yes","Not Required","Not Required","Not Required","@2019-10-23 00:00","@2019-10-23 00:00","@2019-10-28 00:00",null,null,null,"@2020-07-28 00:00"],
+["18INR0079","Woodward I repower","SS Completed, FIS Completed, IA","Nextera","60400 Lynx 138kV","Pecos","WEST","@2026-12-31 00:00","WIN","WT",0,null,"@2018-06-27 00:00","@2018-06-27 00:00","@2018-06-27 00:00","@2018-06-27 00:00","@2019-01-09 00:00","No","@2018-12-12 00:00","Yes","Not Required","Not Required","Not Required","@2020-10-30 00:00","@2020-10-30 00:00","@2020-10-30 00:00",null,null,"@2019-11-07 00:00","@2019-11-13 00:00"],
+["23INR0278","Tucana BESS","SS Completed, FIS Completed, No IA","BRP Tucana BESS LLC","1157 Andrews County South 138kV","Andrews","WEST","@2028-03-01 00:00","OTH","BA",201.3,null,"@2021-06-01 00:00","@2021-06-03 00:00","@2021-08-19 00:00","@2021-05-10 00:00","@2025-06-18 00:00","No",null,"No"],
+["23INR0349","Tokio Solar","SS Completed, FIS Started, IA","Gransolar Texas Eight, LLC","Tap 138kV 3592 Waco Atco - 170 Cotton Belt","McLennan","NORTH","@2027-08-25 00:00","SOL","PV",170.45,null,"@2022-05-04 00:00","@2021-08-12 00:00","@2021-11-01 00:00","@2022-04-14 00:00",null,null,"@2023-11-06 00:00","Yes","Not Required","Not Required","Not Required","@2023-11-17 00:00"],
+["26INR0515","Rio Grand Valley Element Fuels Power","SS Completed, FIS Started, No IA","Element H2Gen, LLC","Tap 138kV 59450 Waterport Substation - 5789 Southmost Sub","Cameron","COASTAL","@2028-12-05 00:00","HYD","OT",79.63,null,"@2025-04-14 00:00","@2024-06-13 00:00","@2024-09-10 00:00","@2025-03-03 00:00",null,null,null,"No"],
+["30INR0002","Southeast Oklahoma Pumped Storage","SS Completed, FIS Started, No IA","Apex Energy Solutions, LLC","1692 Paris Switch 345kV","Lamar","NORTH","@2030-01-01 00:00","WAT","OT",1232,null,"@2023-03-28 00:00","@2022-08-05 00:00","@2022-11-01 00:00","@2023-03-10 00:00",null,null,null,"No"],
+["33INR0007","Blue Energy Center - Phase 3 – Steam Stage 2","SS Started, FIS Started, No IA","Sister 1, LLC","Tap 345kV 80286 DULCE7A - 8676 STATIC7A","Victoria","SOUTH","@2033-06-15 00:00","NUC","ST",1320,null,"@2026-09-04 00:00","@2026-09-10 00:00",null,"@2026-09-04 00:00",null,null,null,"No"],
+[],
+[],
+[]
+],
+"Project Details - Small Gen": [
+[],
+[],
+[],
+[],
+[],
+[],
+["GIM Project Details - Small Generators"],
+[],
+["NOTES:"],
+["Due to Protocol confidentiality provisions, only those Small Generator projects are included for which ERCOT has (1) received written Notice from Interconnecting Entities (IE) that authorize the project"],
+["information to be made public, or (2) approved the IE's completed Resource Registration form as indicated by assignment of a “Model Ready Date\"."],
+[],
+["Excludes projects that have a status of Inactive (status = INA)."],
+[],
+["INR","Project Name","Model Ready Date","Interconnecting Entity","POI Location","County","CDR Reporting Zone","Projected COD","Fuel","Technology","Capacity (MW)","Change indicators: Proj Name, MW","IA Signed","Financial Security ","Approved for Energization","Approved for Synchronization","Comment"],
+[null,null,null,null,null,null,null,null,null,null,null,"Size, COD, SFS.",null,"Required to fund"],
+[null,null,null,null,null,null,null,null,null,null,null,"Status Change INA-to-PLN",null,"Dist. Upgrades"],
+["22INR0596","Grizzly Ridge BESS SLF","@2022-09-01 00:00","Grizzly Ridge Solar LLC","Pottsville Switching Substation (Bus# 178)","Hamilton","NORTH","@2030-07-01 00:00","OTH","BA",0,null,"@2021-10-18 00:00","Yes","@2023-02-10 00:00"],
+["23INR0483","Rio Nogales CT1 Rotor Replacement","@2023-04-12 00:00","CPS Energy","Rio Nogales Substation\n5362 RIONOG 345kV","Guadalupe","SOUTH","@2026-08-07 00:00","GAS","CC",3.1,null,"@2023-01-20 00:00","Yes",null,"@2023-04-27 00:00"],
+["23INR0529","Torrecillas BESS","@2024-09-05 00:00","Torrecillas Interconnect, LLC","161257 Torrecillas 345kV\nStation code: TORR","Webb","SOUTH","@2026-12-31 00:00","OTH","BA",9.9,null,"@2015-01-30 00:00","Yes","@2025-06-25 00:00","@2025-07-01 00:00"]
+]
+},
+"nyiso": {
+"NYISO Zonal Map": [
+[]
+],
+"Interconnection Queue": [
+["Queue Pos.","Developer/Interconnection Customer","Project Name","Date of IR","SP (MW)","WP (MW)","Record Type","Type/ Fuel","Energy Storage Capability","Minimum_Duration Full Discharge","County","State","NYISO Zone","Points of Interconnection","Utility","Affected Transmission Owner (ATO)","Project Status #","Last Updated Date","Availability of Studies","IA Tender Date","CY/FS Complete Date","Proposed In-Service/Initial Backfeed Date","Proposed Sync Date","Proposed COD"],
+["0276","Homer Solar Energy Center LLC","Homer Solar Energy Center","@2008-01-30 00:00",90,90,"Large Facility","S",null,null,"Cortland","NY","C","Cortland - Fenner 115kV","NM-NG",null,"11","@2026-05-31 00:00","FES, SRIS, FS","@2021-02-08 00:00","@2021-02-08 00:00","04-2028","04-2028","06-2028"],
+["0522","NYC Energy LLC","NYC Energy","@2015-12-16 00:00",79.9,79.9,"Large Facility","ES",319.6,"4","Kings","NY","J","Hudson Avenue East 138kV","ConEd",null,"12","@2026-06-30 00:00","FES, SRIS, FS","@2024-05-15 00:00","@2024-12-16 00:00","05-2027","05-2027","06-2027"],
+["0899","Sithe/Independence Power Partners, LP","Scriba-Volney Series Reactor","@2019-08-02 00:00","N/A","N/A","Transmission Interconnection","AC",null,null,"Oswego","NY","C","Volney - Scriba 345 kV","NM-NG",null,"11","@2025-05-31 00:00","SIS",null,null,"11-2026","N/A","N/A"],
+["1365","Queensboro Development, LLC","Queensboro Renewable Express Circuit A","@2022-04-15 00:00","N/A","N/A","Transmission Interconnection","DC",null,null,"Queens","NY","J","Rainey 345 kV substation and Vernon 138 kV substation","ConEd",null,"6","@2022-07-31 00:00","SIS",null,null,"04-2029"],
+["0783","ConnectGen Chautauqua County LLC","South Ripley Solar and BESS","@2018-12-07 00:00",270,270,"Large Facility","CR",80,"4","Chautauqua","NY","A","South Ripley Substation 230kV","NM-NG",null,"11","@2026-06-30 00:00","FES, SRIS, FS","@2023-01-11 00:00","@2023-01-11 00:00","07-2027","07-2027","12-2027"],
+["0737","Empire Offshore Wind LLC","Empire Wind 1","@2018-06-12 00:00",816,816,"Large Facility","OSW",null,null,"Kings","NY","J","Gowanus 345kV","ConEd",null,"12","@2026-09-30 00:00","SRIS, FS","@2021-02-08 00:00","@2021-02-08 00:00","10-2026","12-2026","09-2027"],
+["0670","SunEast Skyline Solar LLC","SunEast Skyline Solar LLC","@2017-09-21 00:00",20,20,"Small Generation","S",null,null,"Westmoreland","NY","E","Campus Rd - Clinton 46kV","NM-NG",null,"11","@2023-07-31 00:00","FES, SIS, FS","@2020-08-13 00:00","@2020-07-31 00:00","11/2027","10/2027","4/2028"]
+],
+" Cluster Projects": [
+["Queue Pos.","Interconnection Customer Name","Project Name","Date of IR","SP (MW)","WP (MW)","Project Type","Type/ Fuel","Energy Storage Capability","Minimum_Duration Full Discharge","County","State","NYISO Zone","Points of Interconnection","Utility","Affected Transmission Owner (ATO)","Project Status #","Last Updated Date","Availability of Studies","IA Tender Date","Proposed In-Service/Initial Backfeed Date","Proposed Sync Date","Proposed COD"],
+["C24-003","Vineyard Mid-Atlantic LLC","Vineyard Mid-Atlantic West","@2024-08-01 00:00",1321,1321,"A proposed new Generating Facility","OSW",null,null,"Nassu","NY","K","East Garden City 345kV","NYPA","LIPA, Transco",7,"@2025-11-30 00:00",null,null,"1-2031","4-2031","8-2031"],
+["C26-0047","Paumanok Energy Center, LLC","BECII Unit A","@2026-08-28 00:00",1239,1310,"A proposed new Generating Facility","CS",null,null,"Suffolk County","NY","K","Sills Road Substation 138kV","LIPA",null,"2","@2026-11-30 00:00",null,null,"01-2031","06-2031","12-2031"],
+["C26-0048","Paumanok Energy Center, LLC","BECII Unit B","@2026-08-28 00:00",800,800,"A proposed new Generating Facility","FC",null,null,"Suffolk County","NY","K","Sills Road Substation 138kV","LIPA",null,"2","@2026-11-30 00:00",null,null,"01-2031","06-2031","12-2031"],
+["CR26-1002","Savion, LLC","East Setauket Energy Storage","@2026-09-03 00:00",null,null,"CRIS Only Request","ES",null,null,"Jefferson","NY","K","Holbrook to North Shore Beach 138kV","LIPA",null,"2","@2026-09-30 00:00",null,null,"03-2030","07-2030","09-2030"],
+[],
+["NOTES:","● The column labeled 'SP' refers to the maximum summer megawatt electrical output.  The column labeled 'WP' refers to the maximum winter megawatt electrical output."],
+[null,"●  Type / Fuel Key: ST=Steam Turbine, CT, CC, CS, H=Hydro, PS=Pumped Storage, W, OSW= Off-Shore Wind, NU=Nuclear, NG, M=Methane, SW=Solid Waste, S, Wo=Wood, F=Flywheel ES, O=Oil, C=Coal, D=Dual Fuel, AC, "],
+[null,"DC, L=Load, FC=Fuel Cell,CW=CSR - ES + Wind, CR=CSR - ES + Solar"],
+[null,"● The column labeled 'Z' refers to the zone"],
+[null,"● Project Status # Key: 1C = IR Validated/ Scoping Meeting Pending,  2C = Customer Engagement Window, 3C = Phase 1 Entry Decision Period, 4C = Phase 1 Study, 5C = Phase 2 Entry Decision Period, 6C = Phase 2 Study, 7C = Final Decision Period, 10C = Accepted Cost Allocation/ IA in Progress, 11C = IA Completed, 12C = Under Construction, 13C = In Service for Test, 14C = In Service Commercial, 15C =Partially In-Service/ Partially under construction"],
+[null,"● Proposed In-Service Dates, Proposed Initial Synchronization Dates and Commercial Operation Dates (COD) are shown in format Year/Qualifier, where Qualifier may indicate the month, season, or quarter."]
+],
+"Withdrawn": [
+["Queue Pos.","Owner/Developer","Project Name","Date of IR","SP (MW)","WP (MW)","Type/ Fuel","County","State","Z","Interconnection Point","Utility ","S","Last Update"],
+["0005","Sithe Energies","Torne Valley Station","@1999-01-28 00:00",860,null,null,null,"NY",null,"Ramapo","CONED",0],
+["0006","Sunset Energy Fleet LLC","Sunset Energy Fleet","@1999-02-17 00:00",520,null,null,null,"NY",null,"Gowanus","CONED",0],
+["0007","American National Power","Ramapo Energy","@1999-02-23 00:00",1100,null,null,null,"NY",null,"Ramapo","CONED",0]
+],
+"Cluster Projects-Withdrawn": [
+["Cluster Projects - Withdrawn, note all queue projects in this list may not have been validated"],
+["Queue Pos.","Owner/Developer","Project Name","Date of IR","SP (MW)","WP (MW)","Type/ Fuel","County","State","Z","Interconnection Point","Utility ","S","Last Update"],
+["C24-001","Vineyard Mid-Atlantic LLC","Vineyard Mid-Atlantic East","@2024-08-01 00:00","1187","1187","W","Nassau","NY","K","Ruland Rd 345kV","NYPA","0","@2025-01-31 00:00"]
+]
+},
+"planned": {
+"Operating": [
+["Inventory of Operating Generators as of November 2026"],
+[],
+["Entity ID","Entity Name","Plant ID","Plant Name","Google Map","Bing Map","Plant State","County","Balancing Authority Code","Sector","Generator ID","Unit Code","Nameplate Capacity (MW)","Net Summer Capacity (MW)","Net Winter Capacity (MW)","Technology","Energy Source Code","Prime Mover Code","Planned Operation Month","Planned Operation Year","Status","Latitude","Longitude"]
+],
+"Planned": [
+["Inventory of Planned Generators as of November 2026"],
+["","","","","","","","","","","",""],
+["Entity ID","Entity Name","Plant ID","Plant Name","Google Map","Bing Map","Plant State","County","Balancing Authority Code","Sector","Generator ID","Unit Code","Nameplate Capacity (MW)","Net Summer Capacity (MW)","Net Winter Capacity (MW)","Technology","Energy Source Code","Prime Mover Code","Planned Operation Month","Planned Operation Year","Status","Latitude","Longitude"],
+[11479,"Madison Gas & Electric Co",68054,"Sunnyside Solar Energy Center","Map","Map","WI","Dane","MISO","Electric Utility","SNSB","",40,40,40,"Batteries","MWH","BA",11,2026,"(V) Under construction, more than 50 percent complete",42.985244,-89.43607],
+[11479,"Madison Gas & Electric Co",68054,"Sunnyside Solar Energy Center","Map","Map","WI","Dane","MISO","Electric Utility","SNSS","",20,20,20,"Solar Photovoltaic","SUN","PV",11,2026,"(V) Under construction, more than 50 percent complete",42.985244,-89.43607],
+[67738,"Fermi America",69799,"Project Matador Gas Plant (PMG)","Map","Map","TX","Carson","ERCO","IPP Non-CHP","EG001","E001",57,57,57,"Natural Gas Fired Combined Cycle","NG","CT",12,2030,"(P) Planned for installation, but regulatory approvals not initiated",35.283762,-101.569],
+[67738,"Fermi America",69799,"Project Matador Gas Plant (PMG)","Map","Map","TX","Carson","ERCO","IPP Non-CHP","EG002","E001",57,57,57,"Natural Gas Fired Combined Cycle","NG","CT",12,2030,"(P) Planned for installation, but regulatory approvals not initiated",35.283762,-101.569],
+[67738,"Fermi America",69799,"Project Matador Gas Plant (PMG)","Map","Map","TX","Carson","ERCO","IPP Non-CHP","EG003","E001",57,57,57,"Natural Gas Fired Combined Cycle","NG","CT",12,2030,"(P) Planned for installation, but regulatory approvals not initiated",35.283762,-101.569],
+[3989,"City of Colorado Springs - (CO)",68705,"Horizon","Map","Map","CO","El Paso","WACM","Electric Utility","H01","",48,37,41,"Natural Gas Fired Combustion Turbine","NG","GT",7,2028,"(P) Planned for installation, but regulatory approvals not initiated",38.775,-104.6668],
+[3989,"City of Colorado Springs - (CO)",68705,"Horizon","Map","Map","CO","El Paso","WACM","Electric Utility","H02","",48,37,41,"Natural Gas Fired Combustion Turbine","NG","GT",7,2028,"(P) Planned for installation, but regulatory approvals not initiated",38.775,-104.6668],
+[5248,"Dominion Energy Inc.",64550,"Coastal Virginia Offshore Wind (CVOW) Commercial Project","Map","Map","VA","","PJM","Electric Utility","CVOWC","",2640,2640,2640,"Offshore Wind Turbine","WND","WS",1,2027,"(U) Under construction, less than or equal to 50 percent complete",36.907956,-75.34907],
+[58597,"Enviromission, Inc",58652,"La Paz Solar Tower","Map","Map","AZ","La Paz","WALC","IPP Non-CHP","1","",200,200,200,"Solar Thermal without Energy Storage","SUN","OT",6,2030,"(P) Planned for installation, but regulatory approvals not initiated",33.917222,-114.2675],
+[7294,"City of Glendale - (CA)",69749,"Scholl Canyon","Map","Map","CA","Los Angeles","LDWP","Electric Utility","U1","",3,2.8,2.8,"Landfill Gas","LFG","IC",2,2027,"(V) Under construction, more than 50 percent complete",34.15638,-118.1927],
+[65690,"Premium Energy Holdings",66684,"Intermountain Pumped Storage Project","Map","Map","UT","Millard","LDWP","IPP Non-CHP","HL001","",250,250,250,"Hydroelectric Pumped Storage","WAT","PS",7,2028,"(P) Planned for installation, but regulatory approvals not initiated",39.414705,-112.4404],
+[61012,"AES Distributed Energy",66002,"AES Mountain View Solar","Map","Map","HI","Honolulu","HECO","IPP Non-CHP","MVSBA","",7,7,7,"Batteries","MWH","BA",12,2026,"(V) Under construction, more than 50 percent complete",21.45799,-158.1767],
+[5860,"Empire District Electric Co",1239,"Riverton","Map","Map","KS","Cherokee","SWPP","Electric Utility","13","",13.5,13.6,13.6,"Natural Gas Fired Combustion Turbine","NG","GT",12,2026,"(TS) Construction complete, but not yet in commercial operation",37.072616,-94.6987],
+[""],
+["NOTES:\nCapacity from facilities with a total generator nameplate capacity less than 1 MW are excluded from this report.  This exclusion may represent a significant portion of capacity for some technologies such as solar photovoltaic generation.\nLinks to Google Map and Bing Map were set up to connect to these sites at the time of publication of this inventory.  The links may may not properly function if these sites update their protocl for accessing maps.\n\nSources: U.S. Energy Information Administration, Form EIA-860, 'Annual Electric Generator Report' and Form EIA-860M, 'Monthly Update to the Annual Electric Generator Report.'\n"]
+]
+}
+}

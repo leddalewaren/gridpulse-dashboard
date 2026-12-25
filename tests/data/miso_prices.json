@@ -1,0 +1,13 @@
+{"LMPData":{"RefId":"24-Dec-2026 - Interval 20:45 EST","FiveMinLMP":{"HourAndMin":"20:45","PricingNode":[
+{"name":"AMMO.CALLAWAY1","region":"Midwest","LMP":"22.02","MLC":"-0.74","MCC":"1.05","REGMCP":"15.49","REGMILEAGEMCP":"1.58","SPINMCP":"0.54","SUPPMCP":"0.15","STRMCP":"0.00","RCUPMCP":"0.00","RCDOWNMCP":"0.00"},
+{"name":"ARKANSAS.HUB","region":"South","LMP":"22.82","MLC":"-0.02","MCC":"1.13","REGMCP":"0.00","REGMILEAGEMCP":"0.00","SPINMCP":"0.00","SUPPMCP":"0.00","STRMCP":"0.00","RCUPMCP":"0.00","RCDOWNMCP":"0.00"},
+{"name":"ILLINOIS.HUB","region":"Midwest","LMP":"21.26","MLC":"-0.45","MCC":"0.00","REGMCP":"0.00","REGMILEAGEMCP":"0.00","SPINMCP":"0.00","SUPPMCP":"0.00","STRMCP":"0.00","RCUPMCP":"0.00","RCDOWNMCP":"0.00"},
+{"name":"INDIANA.HUB","region":"Midwest","LMP":"22.63","MLC":"0.95","MCC":"-0.03","REGMCP":"0.00","REGMILEAGEMCP":"0.00","SPINMCP":"0.00","SUPPMCP":"0.00","STRMCP":"0.00","RCUPMCP":"0.00","RCDOWNMCP":"0.00"},
+{"name":"LOUISIANA.HUB","region":"South","LMP":"23.94","MLC":"1.23","MCC":"1.00","REGMCP":"0.00","REGMILEAGEMCP":"0.00","SPINMCP":"0.00","SUPPMCP":"0.00","STRMCP":"0.00","RCUPMCP":"0.00","RCDOWNMCP":"0.00"},
+{"name":"MICHIGAN.HUB","region":"Midwest","LMP":"21.88","MLC":"0.22","MCC":"-0.05","REGMCP":"0.00","REGMILEAGEMCP":"0.00","SPINMCP":"0.00","SUPPMCP":"0.00","STRMCP":"0.00","RCUPMCP":"0.00","RCDOWNMCP":"0.00"},
+{"name":"MINN.HUB","region":"North","LMP":"17.63","MLC":"-1.50","MCC":"-2.58","REGMCP":"0.00","REGMILEAGEMCP":"0.00","SPINMCP":"0.00","SUPPMCP":"0.00","STRMCP":"0.00","RCUPMCP":"0.00","RCDOWNMCP":"0.00"},
+{"name":"MS.HUB","region":"South","LMP":"23.27","MLC":"0.56","MCC":"1.00","REGMCP":"0.00","REGMILEAGEMCP":"0.00","SPINMCP":"0.00","SUPPMCP":"0.00","STRMCP":"0.00","RCUPMCP":"0.00","RCDOWNMCP":"0.00"},
+{"name":"TEXAS.HUB","region":"South","LMP":"23.34","MLC":"0.55","MCC":"1.08","REGMCP":"0.00","REGMILEAGEMCP":"0.00","SPINMCP":"0.00","SUPPMCP":"0.00","STRMCP":"0.00","RCUPMCP":"0.00","RCDOWNMCP":"0.00"}]},"HourlyIntegratedLMP":{"HourAndMin":"HE 20","PricingNode":[
+{"name":"ILLINOIS.HUB","region":"Midwest","LMP":"22.51","MCC":"0.00","MLC":"-0.57"}]},"DayAheadExAnteLMP":{"HourAndMin":"HE 21","PricingNode":[
+{"name":"ILLINOIS.HUB","region":"Midwest","LMP":"24.63","MCC":"-3.66","MLC":"-0.65"}]},"DayAheadExPostLMP":{"HourAndMin":"HE 21","PricingNode":[
+{"name":"ILLINOIS.HUB","region":"Midwest","LMP":"24.63","MCC":"-3.66","MLC":"-0.65"}]}}}
