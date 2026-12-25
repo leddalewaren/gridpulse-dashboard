@@ -67,17 +67,62 @@ def test_demand_for_one_region(use):
 def test_the_gap_to_the_forecast_is_worked_out(use):
     r = use("get_demand", iso="pjm", hours=3)  # 94,760, 94,660 and 94,560 MW against 93,600
     assert r["newest"]["above_forecast_mw"] == 1160 and r["newest"]["above_forecast_percent"] == 1.2
-    summary = r["last_3_hours"]
-    assert summary["average_above_operator_forecast_mw"] == 1060 and summary["hours_above_operator_forecast"] == 3
+    assert r["last_3_hours"]["operator_forecast_was_off"] == {
+        "hours_compared": 3,
+        "average_miss_mw": 1060,
+        "average_miss_percent_of_demand": 1.12,
+        "demand_was_above_it_by_mw_on_average": 1060,  # 94,660 on average, and 93,600 expected
+        "demand_was_above_it_by_percent_on_average": 1.1,  # a small model once divided by the demand instead
+        "hours_with_demand_above_it": 3,
+    }
+
+
+def test_misses_in_both_directions_do_not_cancel_out(use):
+    """Asked for the mean error of a forecast, the agent had to reckon it from 21 pairs of numbers."""
+
+    class Uneven(Grid):
+        def load(self, iso="all", hours=48):
+            rows = pd.DataFrame(demand_rows("pjm", 94760.0, 93600.0))
+            low = (rows["type"] == "Demand") & (rows["datetime"] == pd.Timestamp("2026-12-25 00:00"))
+            return rows.assign(mw=rows["mw"].mask(low, 92000.0))
+
+    off = use("get_demand", Uneven(), iso="pjm", hours=2)["last_2_hours"]["operator_forecast_was_off"]
+    assert off["average_miss_mw"] == 1380 and off["demand_was_above_it_by_mw_on_average"] == -220
+
+
+class Long(Grid):
+    def load(self, iso="all", hours=48):
+        return pd.DataFrame(demand_rows("pjm", 94760.0, 93600.0, hours=100))
 
 
 def test_many_hours_are_summed_up_by_day(use):
-    class Long(Grid):
-        def load(self, iso="all", hours=48):
-            return pd.DataFrame(demand_rows("pjm", 94760.0, 93600.0, hours=100))
-
+    """How much did Texas use yesterday? The agent needed eight look-ups for that."""
     r = use("get_demand", Long(), iso="pjm", hours=100)
-    assert "hourly" not in r and [d["hours"] for d in r["daily"]] == [8, 24, 24, 24, 20]
+    assert "hourly" not in r and [(d["day"], d["hours"]) for d in r["days"]] == [
+        ("Thu Dec 24", 20),  # not over yet
+        ("Wed Dec 23", 24),
+        ("Tue Dec 22", 24),
+        ("Mon Dec 21", 24),  # of December 20 there are only the last 8 hours, so it is left out
+    ]
+    wednesday = r["days"][1]
+    readings = [94760 - 100 * hours_ago for hours_ago in range(20, 44)]
+    assert wednesday["gwh"] == round(sum(readings) / 1000, 1) and wednesday["highest_mw"] == readings[0]
+    assert wednesday["highest_in_hour_ending"] == "12:00 AM EST"
+    assert wednesday["at_the_newest_readings_hour_mw"] == 94760 - 100 * 24
+
+
+def test_the_days_are_there_for_a_short_question_too(use):
+    r = use("get_demand", Long(), iso="pjm", hours=3)
+    assert len(r["hourly"]) == 3 and r["days"][1]["hours"] == 24
+
+
+def test_a_region_says_what_it_covers_and_what_its_record_is(use):
+    """Seattle isn't in Bonneville's demand, and EIA's highest hour isn't the operator's all-time peak."""
+    r = use("get_demand", iso="ercot")
+    assert "90% of Texas" in r["covers"] and "since July 2015" in r["record"]["meaning"]
+    assert set(tools._COVERS) == set(tools.MAIN) and "Seattle" in tools._COVERS["bpa"]
+    everywhere = use("get_demand", iso="all")
+    assert "since July 2015" in everywhere["notes"] and "Seattle" in everywhere["notes"]
 
 
 def test_batteries_are_apart_and_shares_are_worked_out(use):
@@ -116,6 +161,8 @@ def test_the_forecast_peak_lies_in_the_future_and_the_error_is_stated(use):
     assert r["peak"]["demand_gw"] == 520 and r["low"]["demand_gw"] < 505 and len(r["hourly"]) == 36
     assert r["peak"]["hour_ending"] == "5:00 PM EST on Dec 25" and "off by" in r["usual_error"]
     assert len({x["region"] for x in r["peak_by_region"]}) == 8
+    assert all(0 < x["usual_error_percent"] < 10 for x in r["peak_by_region"])  # it once said there were none
+    assert "Christmas" in r["usual_error"]
 
 
 def test_a_forecast_for_one_region_and_for_one_without(use):
@@ -128,15 +175,40 @@ def test_a_forecast_that_measures_something_else_is_left_out(use):
     r = use("get_demand", iso="spp")
     assert r["newest"]["operator_forecast_mw"] is None and r["operator_forecast_ahead"] == []
     assert "10% apart" in r["notes"]
-    rows = {x["region"]: x["operator_forecast_mw"] for x in use("get_demand", iso="all")["regions"]}
-    assert rows == {"PJM": 93600, "ERCOT": 58100, "SPP": None}
+    rows = {x["region"]: x["against_operator_forecast"] for x in use("get_demand", iso="all")["regions"]}
+    assert rows["PJM"]["above_forecast_mw"] == 1160 and rows["ERCOT"]["above_forecast_mw"] == -215
+    assert "can't be compared" in rows["SPP"]
 
 
-def test_demand_against_the_forecast_is_worked_out_in_percent_too(use):
-    """A small model once divided by the demand instead of the forecast."""
-    last = use("get_demand", iso="pjm", hours=3)["last_3_hours"]
-    assert last["average_above_operator_forecast_mw"] == 1060  # 94,660 on average, and 93,600 expected
-    assert last["average_above_operator_forecast_percent"] == 1.1
+def test_a_forecast_that_is_not_out_yet_is_no_reason_to_give_up(use):
+    """After midnight EIA has no forecasts for the new day. The agent said that none could be compared."""
+
+    class AfterMidnight(Grid):
+        def load(self, iso="all", hours=48):
+            df = super().load(iso, hours)
+            late = (df["type"] != "Demand") & (df["datetime"] > pd.Timestamp("2026-12-24 22:00"))
+            return df[~late & ~((df["type"] != "Demand") & (df["iso"] == "ercot"))]
+
+    result = use("get_demand", AfterMidnight(), iso="all")
+    rows = {x["region"]: x["against_operator_forecast"] for x in result["regions"]}
+    assert rows["PJM"] == {
+        "above_forecast_mw": 860,
+        "above_forecast_percent": 0.9,
+        "in_the_hour_ending": "5:00 PM EST on Dec 24",
+    }
+    assert rows["ERCOT"] == "no forecast for the last 24 hours"
+    assert [x["region"] for x in result["furthest_above_and_below_the_operators_forecast"]] == ["PJM", "PJM"]
+    assert "yet" in use("get_demand", AfterMidnight(), iso="pjm")["notes"]
+
+
+def test_what_homes_pay_is_the_newest_month_and_its_place_among_the_states(use):
+    """Why is power so cheap in Portland? It isn't, but the agent only knew wholesale prices."""
+    for name in ("OR", "oregon"):
+        state = use("get_retail_prices", state=name)["state"]
+        assert (state["price"], state["states_that_pay_more"], state["states_that_pay_less"]) == (16.4, 2, 1)
+    result = use("get_retail_prices")
+    assert list(result["most_expensive"])[0] == "Hawaii" and list(result["cheapest"])[0] == "Utah"
+    assert "Unknown state 'Toronto'" in use("get_retail_prices", state="Toronto")["error"]
 
 
 def test_which_region_is_closest_to_its_record(use):
@@ -155,7 +227,7 @@ def test_a_region_says_what_it_is(use):
 
 def test_the_source_of_demand_is_named_correctly(use):
     notes = {key: use("get_demand", iso=key)["notes"] for key in ("pjm", "us48")}
-    assert notes["pjm"].endswith("Source: EIA, hourly.") and "California's batteries" in notes["us48"]
+    assert "Source: EIA, hourly. " in notes["pjm"] and "California's batteries" in notes["us48"]
 
 
 def test_a_solar_farm_at_night_makes_nothing(use):
@@ -261,11 +333,12 @@ def test_nonsense_from_the_model_is_answered_and_not_fatal(use):
     assert use("get_demand", iso="pjm", hours="many", colour="red")["newest"]["demand_mw"] == 94760
 
 
-def test_the_seven_names_and_their_descriptions():
+def test_the_names_and_their_descriptions():
     assert [tool["name"] for tool in tools.DEFINITIONS] == [
         "get_demand",
         "get_ai_forecast",
         "get_lmp",
+        "get_retail_prices",
         "get_fuel_mix",
         "get_weather",
         "get_renewable_summary",
@@ -291,5 +364,5 @@ def test_the_hour_that_ends_at_midnight_belongs_to_the_day_before(use):
             rows = pd.DataFrame(demand_rows("pjm", 94760.0, 93600.0, hours=60))
             return rows.assign(mw=rows["mw"].where(rows["datetime"] != low, 50000.0))
 
-    days = {d["day"]: d["lowest_mw"] for d in use("get_demand", Night(), iso="pjm", hours=60)["daily"]}
+    days = {d["day"]: d["lowest_mw"] for d in use("get_demand", Night(), iso="pjm", hours=60)["days"]}
     assert days["Wed Dec 23"] == 50000 and days["Thu Dec 24"] > 80000

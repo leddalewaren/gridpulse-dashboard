@@ -37,7 +37,7 @@ COMFORT = ((60, 65), (45, 78))
 AVERAGES = (1, 12, 48)  # temperature now, and its average over the last 12 and 48 hours
 SHRINK = 0.1  # keeps the regression from reading too much into a few odd hours
 
-_BACKTEST = Path(__file__).with_name("backtest.json")
+STORED = Path(__file__).with_name("backtest.json")
 
 
 def _local(times: pd.DatetimeIndex, tz: str) -> pd.DatetimeIndex:
@@ -140,7 +140,7 @@ def forecast(
 @lru_cache
 def backtest() -> dict:
     """The stored result of scripts/backtest.py, or an empty dict if it hasn't been run."""
-    return json.loads(_BACKTEST.read_text()) if _BACKTEST.exists() else {}
+    return json.loads(STORED.read_text()) if STORED.exists() else {}
 
 
 def likely_range(region: str, hours_ahead: float) -> float:
@@ -160,6 +160,11 @@ def operator_gap(region: str) -> float | None:
     return apart if apart is not None and apart > 5 else None
 
 
+def usual_error(region: str) -> float | None:
+    """How far off the forecast was on average over the first 24 hours, in percent."""
+    return backtest().get("regions", {}).get(region, {}).get("error_day_1")
+
+
 def typical_error(region: str = "us48") -> str:
     """One sentence about how far off the forecast usually is."""
     result = backtest()
@@ -175,4 +180,10 @@ def typical_error(region: str = "us48") -> str:
     if operator_gap(region) is None:
         whose = "The operators' own forecasts were" if region == "us48" else "The operator's own forecast was"
         text += f" {whose} off by {row['operators_day_1']}% on the first day."
+    if region == "us48" and (special := result.get("special_days")):
+        text += (
+            f" On nine special days a year, such as Thanksgiving and Christmas, this forecast was off by "
+            f"{special['with']}% in years it hadn't seen, and would have been off by {special['without']}% without "
+            "what it has learned about them."
+        )
     return text

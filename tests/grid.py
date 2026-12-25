@@ -170,7 +170,9 @@ class Grid:
         return pd.DataFrame([{**plant, **place}, {**plant, **place, "project": "Small Sun", "capacity_mw": 5.0}])
 
     def retail_prices(self, sector="industrial"):
-        return pd.DataFrame([{"state": "OH", "price_cents_kwh": 7.7, "period": "2026-10", "delta_pct": float("nan")}])
+        states = (("OH", "Ohio", 17.7), ("OR", "Oregon", 16.4), ("HI", "Hawaii", 49.7), ("UT", "Utah", 12.8))
+        rows = [{"state": code, "state_name": name, "price_cents_kwh": cents} for code, name, cents in states]
+        return pd.DataFrame(rows).assign(period="2026-10", avg_12m_cents_kwh=float("nan"), delta_pct=float("nan"))
 
     def degree_days(self):
         return pd.DataFrame([{"state": "OH", "cooling": 900, "heating": 5000, "until": T("2026-12-22")}])

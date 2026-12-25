@@ -132,5 +132,9 @@
   "psco": 20.6,
   "nwmt": 2.6,
   "us48": 2.3
+ },
+ "special_days": {
+  "with": 2.3,
+  "without": 3.3
  }
 }

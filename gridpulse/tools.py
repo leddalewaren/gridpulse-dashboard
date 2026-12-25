@@ -1,4 +1,4 @@
-"""The agent's seven look-up tools.
+"""The agent's eight look-up tools.
 
 What a tool returns shapes what the agent says, so every result
 - carries the time of the reading, on the region's own clock as well as in UTC, and says how old it is,
@@ -27,7 +27,10 @@ if TYPE_CHECKING:
 log = logging.getLogger("gridpulse.tools")
 
 LIVE = 2  # hours. An older reading doesn't belong in a ranking of now
-_REGION = "caiso (California), ercot (Texas), miso, pjm, nyiso (New York), isone (New England), spp or bpa (Pacific NW)"
+_REGION = (
+    "caiso (California), ercot (Texas), miso (Midwest), pjm (Mid-Atlantic to Chicago), nyiso (New York), isone (New "
+    "England), spp (Great Plains) or bpa (Bonneville, federal power in the Northwest, without Seattle and Portland)"
+)
 _LABEL = {key: REGIONS[key].label if key in REGIONS else key.title() for key in CITIES}  # also "Southeast"
 _CITIES = "; ".join(f"{_LABEL[key]}: {', '.join(city.name for city in cities)}" for key, cities in CITIES.items())
 
@@ -35,21 +38,25 @@ DEFINITIONS = [
     {
         "name": "get_demand",
         "description": (
-            "Hourly electricity demand in MW and the grid operator's own day-ahead forecast of it. For one region: the "
-            "newest hour, the last N hours, the highest, lowest and average, the share of the region's record, and the "
-            "operator's forecast for the coming hours. For 'all': the newest hour of 18 regions and the total for the "
-            "Lower 48 states. Demand is usually 1 to 3 hours old. Goes back 10 days at most."
+            "Hourly electricity demand in MW and the grid operator's own day-ahead forecast of it. For one region, or "
+            "for the Lower 48 states together: the newest hour, the last N hours with the highest, lowest and average, "
+            "every whole day in GWh, the share of the record, how far off the operator's forecast was, and that "
+            "forecast for the coming hours. For 'all': the newest hour of 18 regions side by side. Demand is usually "
+            "1 to 3 hours old. Goes back 10 days at most."
         ),
         "input_schema": {
             "type": "object",
             "properties": {
                 "iso": {
                     "type": "string",
-                    "description": f"One region: {_REGION}. Or 'all' for every region and the national total.",
+                    "description": (
+                        f"One region: {_REGION}. 'us48' for the Lower 48 states as a whole, over hours or days. Or "
+                        "'all' to compare regions now."
+                    ),
                 },
                 "hours": {
                     "type": "integer",
-                    "description": "How many recent hours to return (default 12, at most 240)",
+                    "description": "How many recent hours to return (default 12, at most 240). Not used with 'all'.",
                 },
             },
             "required": ["iso"],
@@ -59,9 +66,9 @@ DEFINITIONS = [
         "name": "get_ai_forecast",
         "description": (
             "GridPulse's own demand forecast for the next 36 hours, in GW, with the expected peak and low, a likely "
-            "range and how far off the forecast usually is. Without a region: the total of the Lower 48 states hour by "
-            "hour, and the peak of each of the eight main regions. With a region: that region hour by hour. It is made "
-            "from recent demand, the calendar and the weather forecast."
+            "range and its measured error, for judging how far to trust it. Without a region: the total of the Lower "
+            "48 states hour by hour, and the peak of each of the eight main regions. With a region: that region hour "
+            "by hour. It is made from recent demand, the calendar and the weather forecast."
         ),
         "input_schema": {
             "type": "object",
@@ -89,6 +96,25 @@ DEFINITIONS = [
                 },
             },
             "required": ["iso"],
+        },
+    },
+    {
+        "name": "get_retail_prices",
+        "description": (
+            "What customers pay for electricity in each state, in cents per kWh: the newest month, about two months "
+            "old, where that puts the state among all of them, and the average of the 12 months before. This is the "
+            "price on people's bills. The wholesale price in get_lmp is something else."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "state": {"type": "string", "description": "A state, such as 'OH'. Leave out to compare all states."},
+                "sector": {
+                    "type": "string",
+                    "description": "residential (default), commercial, industrial or all sectors",
+                },
+            },
+            "required": [],
         },
     },
     {
@@ -191,6 +217,21 @@ _SOURCE = {
 }
 
 
+# What each main region is, for readers who don't know its name, and which places people wrongly look for in it
+_COVERS = {
+    "caiso": "about 80% of California's demand. Los Angeles and Sacramento run their own grids and are not in it",
+    "ercot": "about 90% of Texas's demand. El Paso and parts of the Panhandle and East Texas are on other grids",
+    "miso": "the middle of the country, from Minnesota and Michigan down to Louisiana. Chicago is in PJM",
+    "pjm": "the Mid-Atlantic and Ohio Valley, from New Jersey and Virginia to Chicago",
+    "nyiso": "New York State",
+    "isone": "the six New England states",
+    "spp": "the Great Plains, from North Dakota to Oklahoma",
+    "bpa": "what the federal power agency's grid serves in the Northwest, not the whole Northwest. The utilities of "
+    "Seattle, Tacoma, Portland and Spokane report on their own and are not in it",
+}
+_RECORD = "the highest hour at EIA since July 2015. The operator's own all-time peak can be higher or older"
+
+
 def _kind(key: str) -> str:
     """What a region is, so that nobody calls a utility or a federal agency an ISO."""
     return "ISO market" if key in MARKETS else "federal agency, no market" if key == "bpa" else "utility, no market"
@@ -204,10 +245,11 @@ def _demand(gp: GridPulse, iso="all", hours=None) -> dict:
     if key == "all":
         return _demand_everywhere(gp)
     region, hours = EVERYWHERE[key], _hours(hours, 12, 240) or 12
-    df = gp.load(iso=key, hours=max(hours, 3))
+    df = gp.load(iso=key, hours=max(hours, 72))  # enough for the two whole days before today
     gap = demand_model.operator_gap(key)
     expected = {} if gap else df[df["type"] != "Demand"].set_index("datetime")["mw"].to_dict()
-    demand = df[df["type"] == "Demand"].sort_values("datetime").tail(hours)
+    history = df[df["type"] == "Demand"].sort_values("datetime")
+    demand = history.tail(hours)
     if demand.empty:
         return {"error": f"There is no recent demand for {region.name}"}
     newest = demand.iloc[-1]
@@ -226,10 +268,9 @@ def _demand(gp: GridPulse, iso="all", hours=None) -> dict:
             "above_forecast_percent": _round(gap / expected[when] * 100, 1),
         }
 
-    gaps = [row.mw - expected[row.datetime] for row in demand.itertuples() if row.datetime in expected]
-    compared = [expected[when] for when in demand["datetime"] if when in expected]
     result = {
         "region": region.name,
+        "covers": _COVERS.get(key),
         "newest": {
             "demand_mw": _round(newest["mw"]),
             "demand_gw": _round(newest["mw"] / 1000, 1),
@@ -237,17 +278,18 @@ def _demand(gp: GridPulse, iso="all", hours=None) -> dict:
             "percent_of_record": _round(newest["mw"] / region.record_mw * 100, 1),
             **_when(newest["datetime"], key),
         },
-        "record": {"mw": _round(region.record_mw), "day": region.record_day},
+        "record": {"mw": _round(region.record_mw), "day": region.record_day, "meaning": _RECORD},
         f"last_{len(demand)}_hours": {
             "average_mw": _round(demand["mw"].mean()),
             "highest": point(demand.loc[demand["mw"].idxmax()]),
             "lowest": point(demand.loc[demand["mw"].idxmin()]),
-            "average_above_operator_forecast_mw": _round(sum(gaps) / len(gaps)) if gaps else None,
-            "average_above_operator_forecast_percent": _round(sum(gaps) / sum(compared) * 100, 1) if gaps else None,
-            "hours_above_operator_forecast": sum(gap > 0 for gap in gaps) if gaps else None,
+            "operator_forecast_was_off": _forecast_error(demand, expected),
         },
+        "days": _whole_days(history, region.tz),
     }
-    if len(demand) <= 48:
+    if not result["covers"]:
+        del result["covers"]
+    if len(demand) <= 48:  # ten days hour by hour would bury the answer
         result["hourly"] = [
             {
                 "time": clock(row.datetime, region.tz),
@@ -256,36 +298,107 @@ def _demand(gp: GridPulse, iso="all", hours=None) -> dict:
             }
             for row in demand.itertuples()
         ]
-    else:  # ten days hour by hour would bury the answer
-        middle = demand["datetime"] - pd.Timedelta(minutes=30)  # the hour that ends at midnight is still that day's
-        days = demand.assign(day=[f"{to_local(t, region.tz):%a %b %d}" for t in middle])
-        result["daily"] = [
-            {"day": day, "highest_mw": _round(g["mw"].max()), "lowest_mw": _round(g["mw"].min()), "hours": len(g)}
-            for day, g in days.groupby("day", sort=False)
-        ]
     ahead = sorted((t, mw) for t, mw in expected.items() if t > newest["datetime"])
     result["operator_forecast_ahead"] = [{"time": clock(t, region.tz), "forecast_mw": _round(mw)} for t, mw in ahead]
     result["notes"] = (
-        f"Demand is the average over the hour that ends at the time shown. {_SOURCE.get(key, 'Source: EIA, hourly.')}"
+        f"Demand is the average over the hour that ends at the time shown. {_SOURCE.get(key, 'Source: EIA, hourly.')} "
+        "A day with fewer than 24 hours isn't over or has gaps, and its gwh are only those hours."
     )
     if gap:
         result["notes"] += (
             f" The operator's forecast is left out: at EIA it doesn't measure the same thing as the demand here, and "
-            f"the two are {gap:.0f}% apart on average. For the coming hours use get_ai_forecast."
+            f"the two are {gap:.0f}% apart on average."
         )
+        if key in MAIN:
+            result["notes"] += " For the coming hours use get_ai_forecast."
+    elif newest["datetime"] not in expected:
+        result["notes"] += " EIA doesn't have the operator's forecast for the newest hour yet."
     return result
 
 
+def _forecast_error(demand: pd.DataFrame, expected: dict) -> dict | None:
+    """How far the operator's forecast was from demand, over the hours that have both."""
+    both = demand[demand["datetime"].isin(list(expected))]
+    if both.empty:
+        return None
+    forecast = both["datetime"].map(expected)
+    above = both["mw"] - forecast
+    return {
+        "hours_compared": len(both),
+        "average_miss_mw": _round(above.abs().mean()),
+        "average_miss_percent_of_demand": _round((above.abs() / both["mw"]).mean() * 100, 2),
+        "demand_was_above_it_by_mw_on_average": _round(above.mean()),
+        "demand_was_above_it_by_percent_on_average": _round(above.sum() / forecast.sum() * 100, 1),
+        "hours_with_demand_above_it": int((above > 0).sum()),
+    }
+
+
+def _whole_days(history: pd.DataFrame, tz: str) -> list[dict]:
+    """Demand by local day, newest first. The oldest day is left out if the hours asked for only have its end."""
+    now = history["datetime"].iloc[-1]
+    middle = history["datetime"] - pd.Timedelta(minutes=30)  # the hour that ends at midnight is still that day's
+    local = pd.Series([to_local(moment, tz) for moment in middle], index=history.index)
+    at_this_hour = ((now - history["datetime"]) / pd.Timedelta(hours=1)) % 24 == 0
+    days = []
+    for _, hours in history.groupby(local.dt.date):
+        top = hours.loc[hours["mw"].idxmax()]
+        same = hours[at_this_hour[hours.index]]["mw"]
+        days.append(
+            {
+                "day": f"{local[hours.index[0]]:%a %b} {local[hours.index[0]].day}",
+                "hours": len(hours),
+                "gwh": _round(hours["mw"].sum() / 1000, 1),
+                "average_mw": _round(hours["mw"].mean()),
+                "highest_mw": _round(top["mw"]),
+                "highest_in_hour_ending": clock(top["datetime"], tz).split(" on ")[0],
+                "lowest_mw": _round(hours["mw"].min()),
+                "at_the_newest_readings_hour_mw": _round(same.iloc[0]) if len(same) else None,
+            }
+        )
+    if len(days) > 1 and days[0]["hours"] < 23:
+        days = days[1:]
+    return days[::-1]
+
+
 def _demand_everywhere(gp: GridPulse) -> dict:
-    df = gp.load(iso="all", hours=3)
-    expected = df[df["type"] != "Demand"].set_index(["iso", "datetime"])["mw"].to_dict()
-    now = df[df["type"] == "Demand"].sort_values("datetime").groupby("iso").tail(1).sort_values("mw", ascending=False)
+    df = gp.load(iso="all", hours=24)
+    demand = df[df["type"] == "Demand"].sort_values("datetime")
+    now = demand.groupby("iso").tail(1).sort_values("mw", ascending=False)
+    # Forecasts are published a day at a time. After midnight the last hour that has both is from the evening before
+    both = demand.merge(df[df["type"] != "Demand"], on=["iso", "datetime"], suffixes=("", "_expected"))
+    both = both.groupby("iso").tail(1).set_index("iso")
     total = gp.total_demand()
 
     def closest(rows) -> dict:
         shares = rows["mw"] / rows["iso"].map(lambda key: REGIONS[key].record_mw) * 100
         return {"region": REGIONS[rows.loc[shares.idxmax(), "iso"]].label, "percent_of_record": _round(shares.max(), 1)}
 
+    def against_forecast(key: str) -> dict | str:
+        if demand_model.operator_gap(key):
+            return "can't be compared: the forecast at EIA doesn't measure the same thing as the demand"
+        if key not in both.index:
+            return "no forecast for the last 24 hours"
+        row = both.loc[key]
+        return {
+            "above_forecast_mw": _round(row["mw"] - row["mw_expected"]),
+            "above_forecast_percent": _round((row["mw"] / row["mw_expected"] - 1) * 100, 1),
+            "in_the_hour_ending": clock(row["datetime"], REGIONS[key].tz),
+        }
+
+    regions = [
+        {
+            "region": REGIONS[row.iso].label,
+            "place": REGIONS[row.iso].place or REGIONS[row.iso].name,
+            "kind": _kind(row.iso),
+            "demand_mw": _round(row.mw),
+            "percent_of_record": _round(row.mw / REGIONS[row.iso].record_mw * 100, 1),
+            **_when(row.datetime, row.iso),
+            "against_operator_forecast": against_forecast(row.iso),
+        }
+        for row in now.itertuples()
+    ]
+    compared = [row for row in regions if isinstance(row["against_operator_forecast"], dict)]
+    compared.sort(key=lambda row: row["against_operator_forecast"]["above_forecast_percent"])
     return {
         "closest_to_its_record": {
             "of_the_eight_main_regions": closest(now[now["iso"].isin(MAIN)]) if now["iso"].isin(MAIN).any() else None,
@@ -299,6 +412,11 @@ def _demand_everywhere(gp: GridPulse) -> dict:
         ]
         if len(now)
         else None,
+        "furthest_above_and_below_the_operators_forecast": [
+            {"region": row["region"], **row["against_operator_forecast"]} for row in (compared[-1], compared[0])
+        ]
+        if compared
+        else None,
         "lower_48_total": {
             "demand_gw": _round(total["mw"] / 1000, 1),
             "percent_of_record": total["percent_of_record"],
@@ -307,23 +425,11 @@ def _demand_everywhere(gp: GridPulse) -> dict:
         }
         if total
         else None,
-        "regions": [
-            {
-                "region": REGIONS[row.iso].label,
-                "kind": _kind(row.iso),
-                "demand_mw": _round(row.mw),
-                "operator_forecast_mw": None
-                if demand_model.operator_gap(row.iso)
-                else _round(expected.get((row.iso, row.datetime))),
-                "percent_of_record": _round(row.mw / REGIONS[row.iso].record_mw * 100, 1),
-                **_when(row.datetime, row.iso),
-            }
-            for row in now.itertuples()
-        ],
-        "notes": "For a national figure use lower_48_total. These 18 regions add up to only about 88% of it. "
-        "Percent of record compares with the highest hour since 2015, in any season. An operator_forecast_mw of null "
-        "means that the published forecast can't be compared with the demand there. This is demand now, with no "
-        f"average for the season to compare it with. {_SOURCE['all']}",
+        "regions": regions,
+        "notes": "For a national figure use lower_48_total. These 18 regions add up to only about 88% of it. For the "
+        f"whole country over hours or days ask for 'us48'. The record is {_RECORD}. BPA is not the whole Northwest: "
+        "Seattle, Tacoma, Portland and Spokane are not in it. This is demand now, with no average for the season to "
+        f"compare it with. {_SOURCE['all']}",
     }
 
 
@@ -368,6 +474,7 @@ def _forecast(gp: GridPulse, iso=None) -> dict:
                 "demand_gw": _round(row.mw / 1000, 1),
                 "percent_of_record": _round(row.percent_of_record),
                 "hour_ending": clock(row.datetime, REGIONS[row.iso].tz),
+                "usual_error_percent": demand_model.usual_error(row.iso),
             }
             for row in tops.itertuples()
         ]
@@ -599,6 +706,37 @@ def _renewables(gp: GridPulse, iso="all") -> dict:
     }
 
 
+def _retail(gp: GridPulse, state=None, sector="residential") -> dict:
+    df = gp.retail_prices(sector or "residential")
+    if df.empty:
+        return {"error": "EIA has no retail prices right now"}
+    df = df.sort_values("price_cents_kwh", ascending=False).reset_index(drop=True)
+    cents = lambda rows: {row.state_name: _round(row.price_cents_kwh, 2) for row in rows.itertuples()}
+    result = {"sector": sector or "residential", "units": "cents per kWh", "month": df["period"].max()}
+    if state:
+        word = state.strip().lower()
+        found = df[(df["state"].str.lower() == word) | (df["state_name"].str.lower() == word)]
+        if found.empty:
+            raise BadQuestion(f"Unknown state '{state}'. Write it as 'OH' or 'Ohio'")
+        row = found.iloc[0]
+        result["state"] = {
+            "state": row["state_name"],
+            "price": _round(row["price_cents_kwh"], 2),
+            "month": row["period"],
+            "average_of_the_12_months_before": _round(row["avg_12m_cents_kwh"], 2),
+            "states_that_pay_more": int(found.index[0]),
+            "states_that_pay_less": len(df) - 1 - int(found.index[0]),
+        }
+    result["most_expensive"], result["cheapest"] = cents(df.head(5)), cents(df.tail(5)[::-1])
+    result["state_in_the_middle"] = cents(df.iloc[[len(df) // 2]])
+    result["notes"] = (
+        "Source: EIA, monthly, with Washington DC as a state. It is the average that utilities took in per kWh sold, "
+        "with everything on the bill. It moves slowly and doesn't follow the wholesale price of the day. GridPulse "
+        "doesn't know the rates of a single utility."
+    )
+    return result
+
+
 def _queue(gp: GridPulse, tech=None, iso=None, min_mw=0) -> dict:
     df, asked = gp.queue(iso=iso, tech=tech, min_mw=float(min_mw or 0)), region_key(iso)
     coverage = [
@@ -646,6 +784,7 @@ _HANDLERS = {
     "get_weather": _weather,
     "get_renewable_summary": _renewables,
     "get_interconnection_queue": _queue,
+    "get_retail_prices": _retail,
 }
 
 
