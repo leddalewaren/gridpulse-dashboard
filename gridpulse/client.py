@@ -265,9 +265,10 @@ class GridPulse:
         for (market, day), error in errors.items():
             log.warning("No day-ahead prices of %s for %s: %s", market, day, error)
         tables = [found[job] for job in jobs if job in found and not found[job].empty]
-        if errors and not tables:
-            raise next(iter(errors.values()))
-        return pd.concat(tables, ignore_index=True) if tables else pd.DataFrame(columns=prices.COLUMNS)
+        if not tables:  # today's came out yesterday, so something is wrong, such as a file with a new address
+            name = "The markets" if key == "all" else REGIONS[key].label
+            raise next(iter(errors.values()), SourceError(name, "gave no day-ahead prices for today"))
+        return pd.concat(tables, ignore_index=True)
 
     def missing_key(self, market: str) -> list[str] | None:
         """How to get the key for a market's prices, if it needs one and none is set."""

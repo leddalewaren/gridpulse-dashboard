@@ -285,6 +285,7 @@ AUCTIONS = {
     "spp": Auction(SPPClient, "da-lmp-by-settlement-location", sample("spp_day_ahead.csv"), 404),
 }
 CHRISTMAS = dt.date(2026, 12, 25)
+# Real days as well. Texas's autumn day is from 2024, because its pages for that day in 2025 and 2026 stayed empty
 CLOCK_CHANGES = json.loads(sample("day_ahead_clock_changes.json"))
 
 
@@ -318,6 +319,8 @@ def test_every_market_settles_24_hours_in_the_shape_of_the_newest_prices(settled
         ("miso", "Minnesota Hub", "2026-12-25 13:00", 17.54),
         # The layer "Hubs" of the operator's price map, with this time in GMT
         ("spp", "South Hub", "2026-12-26 05:00", -1.13),
+        # At 4:22 AM Pacific the price map showed "hour 5", and what the operator's files have for this time
+        ("caiso", "NP15 (Northern California)", "2026-12-25 13:00", 42.57),
     ],
 )
 def test_a_settled_price_belongs_to_the_hour_that_ends_then(settled, iso, zone, hour_ending, price):

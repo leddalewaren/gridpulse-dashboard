@@ -1,7 +1,7 @@
 """ERCOT (Texas): 15-minute and day-ahead prices at hubs and load zones and 5-minute generation. No key needed.
 
-These are the files behind the dashboards at https://www.ercot.com/gridmktinfo/dashboards. They have the day-ahead
-prices of today only, so those are from a page that has a day for itself.
+These are the files behind the dashboards at https://www.ercot.com/gridmktinfo/dashboards. Only the day-ahead prices
+are from web pages, one for each day, because the dashboards don't have tomorrow's.
 """
 
 from __future__ import annotations

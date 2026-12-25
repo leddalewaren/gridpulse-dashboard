@@ -16,7 +16,8 @@ from ._http import Source, SourceError, readable
 
 PRICES_URL = "https://portal.spp.org/file-browser-api/download/{folder}"
 NEWEST_FILE = "/RTBM-LMP-SL-latestInterval.csv"
-DAY_AHEAD_FILE = "/{day:%Y/%m}/By_Day/DA-LMP-SL-{day:%Y%m%d}0100.csv"  # 4 MB, and there is none with only the hubs
+# 4 MB. The operator's price map has the hubs alone, but three hours later
+DAY_AHEAD_FILE = "/{day:%Y/%m}/By_Day/DA-LMP-SL-{day:%Y%m%d}0100.csv"
 FUEL_URL = "https://portal.spp.org/chart-api/gen-mix/asFile"
 
 # The file has about a thousand places. These are the market's own hubs. The West hub is new: in April

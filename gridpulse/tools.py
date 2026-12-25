@@ -130,8 +130,9 @@ DEFINITIONS = [
             "market: the average of each day and of each zone, the most expensive and the cheapest hour, the coming "
             "hours one by one, and the newest real-time price beside the one that was settled for the same hour. For "
             "'all': the days of the markets side by side. It has caiso, ercot, miso, nyiso, isone and spp, but not "
-            "pjm. Tomorrow's prices come out between about 9:30 AM Eastern (nyiso) and 1 PM Pacific time (caiso). It "
-            "has nothing from before today or after tomorrow."
+            "pjm. PJM's own page dataviewer.pjm.com shows them to anyone, but only for its whole area, its Western "
+            "Hub, Chicago and Dominion. Tomorrow's prices come out between about 9:30 AM Eastern (nyiso) and 1 PM "
+            "Pacific time (caiso). It has nothing from before today or after tomorrow."
         ),
         "input_schema": {
             "type": "object",
@@ -774,8 +775,8 @@ _SETTLED_NOTES = {
     "spp": NOTES["spp"],
 }
 _NOT_PJM = (
-    "PJM is not in here, because its data service wants an account. Anyone can see some of its day-ahead prices in its "
-    "Data Viewer, at dataviewer.pjm.com."
+    "PJM is not in here, because its data service wants an account. Its page dataviewer.pjm.com shows the day-ahead "
+    "prices of its whole area, its Western Hub, Chicago and Dominion to anyone."
 )
 
 
@@ -785,8 +786,6 @@ def _ahead(gp: GridPulse, iso="all", zone=None) -> dict:
     if key == "pjm":
         return {"error": _NOT_PJM}
     df = gp.day_ahead(key)
-    if df.empty:
-        return {"error": "No day-ahead price is available right now"}
     if key == "all":
         rows = {market: df[df["iso"] == market] for market in day_ahead.COME_OUT}
         silent = [REGIONS[market].label for market in rows if rows[market].empty]
