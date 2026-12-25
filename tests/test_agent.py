@@ -194,3 +194,12 @@ def test_it_stops_before_the_page_stops_waiting(ask, monkeypatch):
     out, script = ask(*[[("get_demand", {"iso": "pjm"})]] * 8)
     assert out["error"] == agent.OUT_OF_TIME and len(script.requests) == 2
     assert agent.MOST_SECONDS < 180  # what web/static/agent.js waits
+
+
+def test_the_agent_knows_the_date_on_both_coasts(clock_at):
+    """Asked at 3:35 AM in New York for "tomorrow evening", it had only the time in London to go by."""
+    clock_at("2026-12-25 06:35")
+    assert agent._now_in_words() == (
+        "Friday, December 25, 2026, 06:35 UTC. "
+        "That is Friday, December 25, 1:35 AM in New York and Thursday, December 24, 10:35 PM in Los Angeles"
+    )

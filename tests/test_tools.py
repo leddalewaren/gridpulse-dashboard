@@ -163,6 +163,19 @@ def test_a_solar_farm_at_night_makes_nothing(use):
     assert result["hourly_history_mw"][0]["Solar"] == 0
 
 
+def test_a_city_has_its_own_clock(use, monkeypatch):
+    """Chicago belongs to PJM, which keeps Eastern time."""
+    here = Grid().weather().assign(iso="pjm", city="Chicago")
+    monkeypatch.setattr(Grid, "weather", lambda self, every_city=False: here)
+    assert use("get_weather")["cities"][0]["time"] == "8:00 PM CST on Dec 24"
+
+
+def test_a_forecast_says_where_it_ends(use):
+    result = use("get_ai_forecast", iso="us48")
+    assert result["forecast_ends"] == result["hourly"][-1]["hour_ending"]
+    assert "hours 25 to 48" in result["usual_error"]
+
+
 def test_the_rocky_mountains_are_not_in_the_average_of_the_plains(use):
     class Plains(Grid):
         def lmp(self, iso="all"):

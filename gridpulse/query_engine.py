@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING
 import anthropic
 
 from . import tools
-from ._time import utc_now
+from ._time import to_local, utc_now
 from .checks import check, find_figures
 
 if TYPE_CHECKING:
@@ -65,6 +65,16 @@ How to answer
 """
 
 _TOOLS = tools.DEFINITIONS
+
+
+def _now_in_words() -> str:
+    """The time for the instructions. "Tomorrow" is a day on somebody's calendar, so both coasts are in it."""
+    now = utc_now()
+    east, west = (
+        f"{there:%A, %B %d}, {there.hour % 12 or 12}:{there:%M %p}"
+        for there in (to_local(now, tz) for tz in ("America/New_York", "America/Los_Angeles"))
+    )
+    return f"{now:%A, %B %d, %Y, %H:%M} UTC. That is {east} in New York and {west} in Los Angeles"
 
 
 def _run_tool(name: str, inputs: dict, gp: GridPulse) -> str:
@@ -150,7 +160,7 @@ def answer(question: str, gp: GridPulse, history: list | None = None, client=Non
         except Exception as error:
             return done(error=_explain(error, model))
 
-    system = _SYSTEM.format(now_utc=f"{utc_now():%A, %B %d, %Y, %H:%M} UTC")
+    system = _SYSTEM.format(now_utc=_now_in_words())
     messages = [*(history or []), {"role": "user", "content": question}]
     corrected, first_try = False, None  # if the correction fails, the reader still gets the first answer
     said_before = "\n".join([question, *(str(turn.get("content", "")) for turn in history or [])])

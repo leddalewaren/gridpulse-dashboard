@@ -15,6 +15,7 @@ class City:
     name: str
     lat: float
     lon: float
+    tz: str = ""  # only where the clock differs from the region's
 
 
 @dataclass(frozen=True)
@@ -97,17 +98,18 @@ _CITIES = {
               ("San Jose", 37.34, -121.89), ("Fresno", 36.74, -119.79)),
     "ercot": (("Dallas", 32.78, -96.80), ("Houston", 29.76, -95.37), ("San Antonio", 29.42, -98.49),
               ("Austin", 30.27, -97.74), ("Midland", 32.00, -102.08)),
-    "miso": (("St. Louis", 38.63, -90.20), ("Minneapolis", 44.98, -93.27), ("Detroit", 42.33, -83.05),
-             ("Indianapolis", 39.77, -86.16), ("New Orleans", 29.95, -90.07)),
-    "pjm": (("Philadelphia", 39.95, -75.17), ("Chicago", 41.88, -87.63), ("Washington", 38.91, -77.04),
+    "miso": (("St. Louis", 38.63, -90.20), ("Minneapolis", 44.98, -93.27), ("Detroit", 42.33, -83.05, _EAST),
+             ("Indianapolis", 39.77, -86.16, _EAST), ("New Orleans", 29.95, -90.07)),
+    "pjm": (("Philadelphia", 39.95, -75.17), ("Chicago", 41.88, -87.63, _CENTRAL), ("Washington", 38.91, -77.04),
             ("Columbus", 39.96, -83.00), ("Richmond", 37.54, -77.44)),
     "nyiso": (("New York City", 40.71, -74.01), ("Albany", 42.65, -73.76), ("Buffalo", 42.89, -78.88)),
     "isone": (("Boston", 42.36, -71.06), ("Hartford", 41.77, -72.67)),
     "spp": (("Kansas City", 39.10, -94.58), ("Oklahoma City", 35.47, -97.52), ("Omaha", 41.26, -95.93),
             ("Wichita", 37.69, -97.34)),
     "bpa": (("Portland", 45.52, -122.68), ("Seattle", 47.61, -122.33), ("Spokane", 47.66, -117.43)),
-    "southeast": (("Atlanta", 33.75, -84.39), ("Birmingham", 33.52, -86.80), ("Nashville", 36.16, -86.78),
-                  ("Charlotte", 35.23, -80.84), ("Memphis", 35.15, -90.05), ("Raleigh", 35.78, -78.64)),
+    "southeast": (("Atlanta", 33.75, -84.39), ("Birmingham", 33.52, -86.80, _CENTRAL),
+                  ("Nashville", 36.16, -86.78, _CENTRAL), ("Charlotte", 35.23, -80.84),
+                  ("Memphis", 35.15, -90.05, _CENTRAL), ("Raleigh", 35.78, -78.64)),
     "florida": (("Miami", 25.76, -80.19), ("Orlando", 28.54, -81.38), ("Tampa", 27.95, -82.46),
                 ("Jacksonville", 30.33, -81.66)),
 }

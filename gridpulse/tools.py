@@ -157,9 +157,9 @@ DEFINITIONS = [
 # ── Helpers ──────────────────────────────────────────────────────────────────
 
 
-def _when(moment, iso: str) -> dict:
-    region = EVERYWHERE.get(iso, LOWER_48)
-    return {"time": clock(moment, region.tz), "time_utc": iso_z(moment), "age": age_text(moment)}
+def _when(moment, iso: str, tz: str = "") -> dict:
+    clock_there = tz or EVERYWHERE.get(iso, LOWER_48).tz
+    return {"time": clock(moment, clock_there), "time_utc": iso_z(moment), "age": age_text(moment)}
 
 
 def _hours(value, default: int, most: int) -> int:
@@ -347,6 +347,7 @@ def _forecast(gp: GridPulse, iso=None) -> dict:
         "peak": point(max(rows, key=lambda row: row["gw"])),
         "low": point(min(rows, key=lambda row: row["gw"])),
         "hourly": [point(row) for row in rows],
+        "forecast_ends": clock(rows[-1]["datetime"], region.tz),
         "usual_error": demand_model.typical_error(key),
         "notes": "low_gw to high_gw is the range that held the true value 8 times out of 10 in the backtest.",
     }
@@ -483,6 +484,7 @@ def _weather(gp: GridPulse) -> dict:
         ahead = gp.market.weather_forecast(hours=12)
     except Exception:
         ahead = pd.DataFrame(columns=["iso"])
+    clocks = {city.name: city.tz for group in CITIES.values() for city in group}
     cities = []
     for row in now.to_dict("records"):
         first = row["iso"] in MAIN and row["city"] == REGIONS[row["iso"]].city
@@ -497,7 +499,7 @@ def _weather(gp: GridPulse) -> dict:
                 "humidity_percent": _round(row["humidity_pct"]),
                 "sunlight_w_m2": _round(row["sunlight_w_m2"]),
                 "sky": row["sky"],
-                **_when(row["datetime"], row["iso"]),
+                **_when(row["datetime"], row["iso"], clocks.get(row["city"], "")),
             }
         )
         if len(nxt):
