@@ -111,6 +111,9 @@ def _made_in(gp: GridPulse, state: str) -> dict | str:
         "months": f"{last - pd.DateOffset(months=11):%B %Y} to {last:%B %Y}",
         "twh": rounded(sums["total_mwh"] / 1e6, 1),
         "percent_by_fuel": {row.fuel: rounded(row.mwh / sums["total_mwh"] * 100, 1) for row in made.itertuples()},
+        "wind_and_solar_percent": rounded(
+            made.loc[made["fuel"].isin(["Wind", "Solar"]), "mwh"].sum() / sums["total_mwh"] * 100, 1
+        ),
         "renewable_percent": sums["renewable_pct"],
         "carbon_free_percent": sums["carbon_free_pct"],
         "without": "solar panels on roofs. What EIA doesn't publish by fuel is in Other",
@@ -128,7 +131,9 @@ def _by_year(gp: GridPulse, state: str) -> dict | list | str:
         if year % 5 and year <= df["datetime"].dt.year.max() - 5:
             continue
         sums, by_fuel = fuels.shares(made).iloc[0], made.groupby("fuel")["mwh"].sum()
-        share = lambda fuel, sums=sums, by_fuel=by_fuel: rounded(by_fuel.get(fuel, 0) / sums["total_mwh"] * 100, 1)
+        share = lambda *names, sums=sums, by_fuel=by_fuel: rounded(
+            sum(by_fuel.get(name, 0) for name in names) / sums["total_mwh"] * 100, 1
+        )
         rows.append(
             {
                 "year": int(year),
@@ -136,6 +141,7 @@ def _by_year(gp: GridPulse, state: str) -> dict | list | str:
                 "renewable_percent": sums["renewable_pct"],
                 "carbon_free_percent": sums["carbon_free_pct"],
                 **{f"{name.lower().replace(' ', '_')}_percent": share(name) for name in MAIN_FUELS},
+                "wind_and_solar_percent": share("Wind", "Solar"),  # people ask for the two together
             }
         )
     return as_table(rows)

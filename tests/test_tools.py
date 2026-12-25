@@ -574,6 +574,7 @@ def test_a_state_has_a_price_a_bill_and_a_year_of_power(use):
         made = state["power_plants"]
         assert made["months"] == "November 2025 to October 2026" and made["twh"] == 95.0
         assert made["percent_by_fuel"] == {"Wind": 47.4, "Natural Gas": 45.3, "Coal": 7.4}
+        assert made["wind_and_solar_percent"] == 47.4
     everywhere = use("get_state_profile")
     assert everywhere["age"] == "from October 2026" and "price" not in everywhere
     assert list(everywhere["most_expensive_cents_per_kwh"])[0] == "Hawaii"
@@ -600,6 +601,7 @@ def test_is_the_grid_getting_greener(use):
     assert [row["year"] for row in years] == [2005, 2010, 2015, 2020, 2021, 2022, 2023, 2024, 2025]
     assert (years[0]["coal_percent"], years[0]["wind_percent"], years[0]["renewable_percent"]) == (10.1, 89.9, 89.9)
     assert years[-1]["coal_percent"] < years[0]["coal_percent"] and years[-1]["nuclear_percent"] == 0
+    assert all(row["wind_and_solar_percent"] == row["wind_percent"] for row in years)  # no solar in this one
 
     class Silent(Grid):
         def generation_by_year(self, state):
