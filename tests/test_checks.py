@@ -215,3 +215,95 @@ GAP = """Texas was ahead on both days:
 def test_a_gap_row_follows_from_the_rows_above(row, values, wrong):
     data = json.dumps({"a": [{"demand_gw": v} for v in (56.9, 59.0, 24.7, 22.9)]})
     assert check(GAP.format(row, *values), [data])["unsourced"] == wrong
+
+
+def test_a_total_counts_the_whole_table_however_long():
+    demand = {f"Region number {n}, with a long name to fill the line": 10.0 + n for n in range(12)}
+    rows = "\n".join(f"| {name} | {gw:.1f} |" for name, gw in demand.items())
+    answer = "| Region | Demand (GW) |\n|---|---|\n" + rows + "\n| **Total** | {} |"
+    data = json.dumps({"regions": [{"region": n, "demand_mw": gw * 1000} for n, gw in demand.items()][:11]})
+    more = json.dumps({"demand_mw": 21000})  # the last region came from another call, so no list adds up to the total
+    assert not check(answer.format("186.0"), [data, more])["unsourced"]
+    assert check(answer.format("187.5"), [data, more])["unsourced"] == ["187.5"]
+
+
+GRID = json.dumps(
+    {
+        "demand_mw": 22188,
+        "total_generation_mw": 17311,
+        "batteries_mw": 1383,
+        "price": 39.46,
+        "gas_price": 2.7,
+        "markets": [{"price": 17.7, "congestion": 11.28}, {"price": 7.2, "congestion": 1.82}],
+        "regions": [
+            {"coal_mw": 10859, "total_mw": 93398, "co2_lbs_per_mwh": 905},
+            {"coal_mw": 17469, "total_mw": 72827, "co2_lbs_per_mwh": 655},
+            {"coal_mw": 7506, "total_mw": 36222, "co2_lbs_per_mwh": 669},
+        ],
+        "by_fuel": [{"percent": 37.7}, {"percent": 33.9}, {"percent": 12.0}, {"percent": 11.6}],
+        "last_hours": [{"demand_mw": 92539}, {"demand_mw": 90893}, {"demand_mw": 89910}, {"demand_mw": 93435}],
+    }
+)
+HEATER = "What does a 1,500-watt heater cost me in 8 hours?"
+COAL = """Coal makes {} of the three regions' power, {}.
+
+| Region | Coal (MW) | Total generation (MW) |
+|---|---|---|
+| PJM | 10,859 | 93,398 |
+| MISO | 17,469 | 72,827 |
+| SPP | 7,506 | 36,222 |"""
+
+
+@pytest.mark.parametrize(
+    "answer, wrong",
+    [
+        # a calculation that is written out, in any units, and what is said about its result elsewhere
+        ("Imports are about 3.5 GW, by this sum: 22,188 − 17,311 − 1,383 = 3,494 MW.", []),
+        ("Imports are about 3.9 GW, by this sum: 22,188 − 17,311 − 1,383 = 3,949 MW.", ["3.9 GW", "3,949 MW"]),
+        ("The heat rate is 14.6 MMBtu/MWh ($39.46/MWh ÷ $2.70/MMBtu).", []),
+        ("The heat rate is 16.4 MMBtu/MWh ($39.46/MWh ÷ $2.70/MMBtu).", ["16.4"]),
+        ("That is 1,500 W × 8 hours = 12 kWh, and 0.012 MWh × $39.46/MWh = $0.47.", []),
+        ("That is 1,500 W × 8 hours = 12 kWh, so at $39.46/MWh it costs about 47 cents.", []),
+        ("That is 1,500 W × 8 hours = 12 kWh, so at $39.46/MWh it costs about 74 cents.", ["74 cents"]),
+        # other units, and what only looks like a figure
+        ("CO2 is 411 kg/MWh, at 1 lb = 0.4536 kg.", []),
+        ("CO2 is 441 kg/MWh, at 1 lb = 0.4536 kg.", ["441 kg/MWh"]),
+        ("A gigawatt is 1,000 MW. I run on Claude Sonnet 5.6, and the data is 1.8 h old.", []),
+        # two numbers of one list that the answer doesn't name
+        ("The steepest drop was 1,646 MW.", []),
+        ("The steepest drop was 1,746 MW.", ["1,746 MW"]),
+        # the totals of a table, and a share of them
+        (COAL.format("17.7%", "35,834 of 202,447 MW"), []),
+        (COAL.format("19.7%", "35,834 of 202,447 MW"), ["19.7%"]),
+        (COAL.format("17.7%", "38,534 of 202,447 MW"), ["17.7%", "38,534"]),
+    ],
+)
+def test_calculations_are_followed(answer, wrong):
+    assert check(answer, [GRID], HEATER)["unsourced"] == wrong
+
+
+@pytest.mark.parametrize(
+    "rows, right, off",
+    [
+        (
+            ["$/MWh | Price | Congestion", "J | 17.70 | 11.28", "A | 7.20 | 1.82", "J minus A | 10.50 | {}"],
+            "9.46",
+            "9.64",
+        ),
+        (["Fuel | %", "Gas | 37.7", "Nuclear | 33.9", "Wind | 12.0", "Coal | 11.6", "Other | {}"], "4.8", "8.4"),
+        (["Demand | Made here | Batteries | Net imports", "22,188 | 17,311 | 1,383 | {}"], "3,494", "3,949"),
+        (["What | MW", "Demand (hourly average) | 22,188", "Made here | 17,311", "Gap | {}"], "4,877", "4,787"),
+    ],
+)
+def test_the_last_row_or_column_of_a_table_follows_from_the_others(rows, right, off):
+    titles, *others = (f"| {row} |" for row in rows)
+    table = "\n".join([titles, "|---" * titles.count(" | ") + "|---|", *others])
+    assert check(table.format(right), [GRID])["unsourced"] == []
+    assert check(table.format(off), [GRID])["unsourced"] == [off]
+
+
+def test_an_easier_version_of_an_answer_may_round():
+    before = "ERCOT is at 59,043 MW, 64.8% of its record, and the average price is $22.23/MWh."
+    easier = check("Texas uses about 59 gigawatts, and a megawatt-hour costs about $22.", [], before)
+    assert easier["unsourced"] == [] and easier["repeated"] == ["59 gigawatts", "$22"]
+    assert check("Texas uses 59.4 gigawatts.", [], before)["unsourced"] == ["59.4 gigawatts"]
