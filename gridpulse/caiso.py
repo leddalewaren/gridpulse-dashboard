@@ -61,7 +61,10 @@ log = logging.getLogger("gridpulse")
 
 class CAISOClient(Source):
     name = "CAISO"
-    _turn, _free_at = threading.Lock(), 0.0  # for `_oasis`
+
+    def __init__(self):
+        super().__init__()
+        self._turn, self._free_at = threading.Lock(), 0.0  # for `_oasis`
 
     def prices(self) -> pd.DataFrame:
         return _prices_cache.get("rt", readable(self.name, self._prices))
@@ -85,7 +88,9 @@ class CAISOClient(Source):
         df = _settled_cache.get(first, lambda: self._oasis("PRC_LMP", "DAM", 12, begin, end))
         return None if df is None else df[df["datetime"].isin(day_ahead.hours("caiso", day))]
 
-    def _oasis(self, report: str, market: str, version: int, first: dt.datetime, last: dt.datetime):
+    def _oasis(
+        self, report: str, market: str, version: int, first: dt.datetime, last: dt.datetime
+    ) -> pd.DataFrame | None:
         """The hubs' prices between two UTC times, from the operator's price server. None if it has none for then."""
         with self._turn:  # it turns away whoever comes back within five seconds
             time.sleep(max(0, self._free_at - time.monotonic()))

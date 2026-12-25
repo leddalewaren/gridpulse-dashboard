@@ -724,8 +724,6 @@ def _ahead(gp: GridPulse, iso="all", zone=None) -> dict:
     if key == "pjm":
         return {"error": _NOT_PJM}
     df = gp.day_ahead(key)
-    if df.empty:
-        return {"error": "No day-ahead price is available right now"}
     if key == "all":
         rows = {market: df[df["iso"] == market] for market in day_ahead.COME_OUT}
         silent = [REGIONS[market].label for market in rows if rows[market].empty]

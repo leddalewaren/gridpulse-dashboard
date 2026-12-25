@@ -431,7 +431,8 @@ def test_the_prices_of_today_and_tomorrow_come_together_and_fail_apart(clock_at,
     assert gp.day_ahead("miso")["lmp"].tolist() == [30.0] * 24 and "MISO answered with error 503" in caplog.text
     with pytest.raises(SourceError, match="error 503"):
         gp.day_ahead("ercot")
-    assert gp.day_ahead("nyiso").empty
+    with pytest.raises(SourceError, match="NYISO gave no day-ahead prices for today"):  # they came out yesterday
+        gp.day_ahead("nyiso")
     assert gp.day_ahead("all").groupby("iso").size().to_dict() == {"caiso": 24, "miso": 24, "isone": 48, "spp": 48}
     for iso in ("pjm", "bpa"):
         with pytest.raises(BadQuestion, match="Markets with them: caiso, ercot, miso, nyiso, isone, spp"):
