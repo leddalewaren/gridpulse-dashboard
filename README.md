@@ -76,9 +76,9 @@ It's a tool loop on the Claude API with nine tools:
 | Demand forecast | the next 36 hours, with the error measured in the backtest |
 | Prices | the newest by zone or hub, split into energy, congestion and losses |
 | Day-ahead prices | what each market settled in advance for every hour of today and tomorrow |
-| Generation | by fuel, now and in the hours before, with batteries and imports |
+| Generation | by fuel, now, hour by hour and day by day for ten days, with batteries and imports |
 | State profile | power prices, bills and use, and the fuel mix since 2005 |
-| Weather | now, tonight and tomorrow in 42 cities, and warnings by county |
+| Weather | now, tonight and tomorrow in 42 cities, and every alert of a state, county by county |
 | Renewable share | all regions side by side |
 | Projects | what waits for a connection, and what is planned or being built |
 
