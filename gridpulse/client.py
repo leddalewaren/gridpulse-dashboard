@@ -247,13 +247,19 @@ class GridPulse:
     # ── Projects waiting to connect ───────────────────────────────────────
 
     def queue(
-        self, iso: str | None = "all", tech: str | None = None, min_mw: float = 0, status: str | None = None
+        self,
+        iso: str | None = "all",
+        tech: str | None = None,
+        min_mw: float = 0,
+        status: str | None = None,
+        state: str | None = None,
+        unclear: bool = False,
     ) -> pd.DataFrame:
-        """Projects in the grid operators' interconnection queues, largest first."""
-        return self.projects.summary(iso=iso, tech=tech, min_mw=min_mw, status=status)
+        """Projects in the grid operators' interconnection queues, largest first. See `QueueClient.summary`."""
+        return self.projects.summary(iso=iso, tech=tech, min_mw=min_mw, status=status, state=state, unclear=unclear)
 
     def queue_stats(self, **filters) -> dict:
-        """Totals of the queue by technology, region and state."""
+        """Totals of the queue by technology, status, planned year, region and state."""
         return self.projects.stats(self.queue(**filters))
 
     # ── The page ──────────────────────────────────────────────────────────
