@@ -249,8 +249,8 @@ def test_a_day_of_last_year_beside_now(use):
     day = r["past_day"]
     assert (day["date"], day["holiday"], day["hours"]) == ("Thursday, December 25, 2025", "Christmas", 24)
     assert (day["gwh"], day["highest_mw"], day["highest_in_hour_ending"]) == (987.6, 42300, "12:00 AM CST")
-    assert r["hourly_mw"]["columns"] == ["hour_ending", "demand", "operator_forecast"]
-    assert r["hourly_mw"]["rows"][0] == ["1:00 AM CST", 40000, 41000] and len(r["hourly_mw"]["rows"]) == 24
+    assert r["hourly_mw"]["columns"] == ["hour_ending", "demand", "operator_forecast", "above_forecast"]
+    assert r["hourly_mw"]["rows"][0] == ["1:00 AM CST", 40000, 41000, -1000] and len(r["hourly_mw"]["rows"]) == 24
     beside = r["newest_reading_beside_the_same_hour_that_day"]  # 7 PM, the 19th hour of the day
     assert (beside["time"], beside["newest_mw"], beside["that_day_mw"]) == ("7:00 PM CST on Dec 24", 57885, 41800)
     assert (beside["newest_is_higher_by_mw"], beside["newest_is_higher_by_percent"]) == (16085, 38.5)

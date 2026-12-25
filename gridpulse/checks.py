@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from itertools import combinations, zip_longest
 
 # ── Reading figures out of an answer ─────────────────────────────────────────
-# Each kind of figure is compared in one unit: MW, $/MWh, percent, °F, mph, W/m², pounds per MWh.
+# Each kind of figure is compared in one unit: MW, MWh, $/MWh, percent, °F, mph, W/m², pounds per MWh.
 
 _POWER = {"": 0.000001, "k": 0.001, "m": 1, "g": 1000, "t": 1_000_000}
 _UNITS = [
@@ -28,6 +28,7 @@ _UNITS = [
     ("price", 1, r"(?:\$|USD|dollars?)?\s?(?:/|per\s+|an?\s+)\s?(?:MWh|megawatt[- ]?hour)"),
     ("price", 1000, r"(?:\$|USD|dollars?)?\s?(?:/|per\s+|an?\s+)\s?(?:kWh|kilowatt[- ]?hour)"),
     ("price", 0.001, r"(?:\$|USD|dollars?)?\s?(?:/|per\s+|an?\s+)\s?(?:GWh|gigawatt[- ]?hour)"),
+    ("price", 0.01, r"(?:¢|cents?)\s?(?:/|per\s+|an?\s+)\s?(?:MWh|megawatt[- ]?hour)"),
     ("price", 10, r"(?:¢|cents?)(?:\s?(?:/|per\s+)\s?(?:kWh|kilowatt[- ]?hour))?"),
     ("price", 1, r"dollars?\b"),
     ("power", None, r"(?P<prefix>[kKMGT]?)Wh?\b|(?P<word>kilo|mega|giga|tera)?[- ]?watt(?:s|[- ]?hours?)?\b"),
@@ -49,9 +50,13 @@ _TITLES = [
     ("carbon", 1, r"\blbs?\b"),
     ("carbon", 2.20462, r"\bkg\b"),
     ("sunlight", 1, r"\bW\s?/\s?m"),
-    ("power", 1_000_000, r"\bTWh?\b"),
-    ("power", 1000, r"\bGWh?\b"),
-    ("power", 1, r"\bMWh?\b"),
+    ("energy", 1_000_000, r"\bTWh\b"),
+    ("energy", 1000, r"\bGWh\b"),
+    ("energy", 1, r"\bMWh\b"),
+    ("power", 1_000_000, r"\bTW\b"),
+    ("power", 1000, r"\bGW\b"),
+    ("power", 1, r"\bMW\b"),
+    ("celsius", 1, r"°\s?C\b|\bCelsius\b"),
     ("temperature", 1, r"°"),
     ("speed", 1, r"\bmph\b"),
 ]
@@ -70,7 +75,10 @@ _NUMBER = re.compile(
 _SCALES = {"thousand": 1e3, "k": 1e3, "million": 1e6, "m": 1e6, "billion": 1e9, "b": 1e9}
 
 # Dates, clock times, ages and list markers are not figures about the grid.
-_MONTH = r"(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\.?"
+_MONTH = (  # with its capital and in full, or "declined 15%" and "$45.98 may" would be dates
+    r"(?-i:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|June?|July?|Aug(?:ust)?|Sept?(?:ember)?|Oct(?:ober)?"
+    r"|Nov(?:ember)?|Dec(?:ember)?)\b\.?"
+)
 _NOT_A_FIGURE = re.compile(
     r"\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2})?Z?)?"
     r"|\b\d{1,2}/\d{1,2}(?:/\d{2,4})?\b"
@@ -78,7 +86,7 @@ _NOT_A_FIGURE = re.compile(
     rf"|\b\d{{1,2}}\s+{_MONTH}(?:\s+\d{{4}})?\b"
     r"|\b\d{1,2}:\d{2}(?::\d{2})?(?:\s?[ap]\.?m\.?)?"
     r"|\b\d{1,2}\s?[ap]\.?m\b\.?"
-    r"|\b\d+(?:\.\d+)?[\s-](?:seconds?|minutes?|mins?|hours?|hrs?|h|days?|weeks?|months?|years?)\b"
+    r"|\b\d+(?:\.\d+)?[\s-](?:seconds?|minut[eo]s?|mins?|hours?|horas?|hrs?|h|days?|d[ií]as?|weeks?|months?|years?)\b"
     r"|\b1\s[A-Za-z]+\s?(?:=|≈|is|equals)\s?[\d.,]*\d\s?[A-Za-z]+"  # 1 lb = 0.4536 kg
     r"|\b(?:Claude|Fable|Opus|Sonnet|Haiku|version)\s\d+(?:\.\d+)*"
     r"|^\s*\d{1,2}[.)]\s"
@@ -93,10 +101,11 @@ _COUNTED = re.compile(
 # The name of a row or a column of a table whose figures are worked out from the others
 _WORKED_OUT = re.compile(
     r"\b(?:gap|change|difference|spread|ratio|total|sum|average|mean|net|minus|less|versus|vs|combined|both|others?"
-    r"|rest|remainder|remaining|all|together)\b|Δ|×|÷|(?-i:[A-Z]{3} \+ [A-Z])",
+    r"|else|rest|remainder|remaining|all|together)\b|Δ|×|÷|(?-i:[A-Z]{3} \+ [A-Z])",
     re.IGNORECASE,
 )
 CLOSE_BY = 500  # characters: about this paragraph and the one before
+HOURS = (1, 24, 168, 720, 744, 8760)  # in an hour, a day, a week, a month of 30 or 31 days and a year
 # How a sentence says that a figure is the sum or the difference of others
 _RELATES = re.compile(
     r"\b(?:more|less|fewer|higher|lower|above|below|over|under|up|down|gap|differ\w*|spread|apart|than|together|total\w*"
@@ -107,7 +116,7 @@ _RELATES = re.compile(
 )
 _JOINS = re.compile(r"^\s*(?:-|–|—|to|and|or|of|vs\.?|versus|against|,|, and|, or)\s*$", re.IGNORECASE)
 _EXAMPLE = re.compile(
-    r"for example|for instance|\be\.g\.|suppose|imagine|hypothetical|let's say|say a\b", re.IGNORECASE
+    r"suppose|imagine|hypothetical|let's say|(?:for example|for instance|\be\.g|say),? an?\b", re.IGNORECASE
 )
 
 
@@ -121,7 +130,6 @@ class Cell:
     row: int  # the line of this cell
     column: int
     unit: tuple[str, float] | None  # the kind and factor that the title of the column names
-    energy: bool  # the title says MWh, GWh or TWh
     sum_row: bool  # the row is called "Gap", "Total" or the like
     sum_column: bool  # or the column is
 
@@ -130,12 +138,11 @@ class Cell:
 class Figure:
     text: str  # as written in the answer
     value: float  # in the one unit of its kind
-    kind: str  # "power", "price", "percent", "temperature", "speed", "sunlight", "carbon", "ratio" or "any"
+    kind: str  # "power", "energy", "price", "percent", "temperature", "speed", "sunlight", "carbon", "ratio" or "any"
     slack: float  # how far off the true value may be and still count as rounding
     place: int = 0  # where it stands in the answer
     cell: Cell | None = None  # its place in a table
     factor: float = 1  # what one of its own units is in the unit of its kind
-    energy: bool = False  # MWh and not MW
     sentence: str = ""  # or the row of the table
 
 
@@ -155,6 +162,10 @@ def _slack(digits: str) -> float:
     return max(1, min(10**zeros, 0.05 * float(plain))) if zeros else 0.51
 
 
+def _unit_of(title: str) -> tuple[str, float] | None:
+    return next(((kind, factor) for kind, factor, pattern in _TITLES if pattern.search(title)), None)
+
+
 def _cells(text: str) -> list[Cell]:
     """The cells of every table, without the titles."""
     cells, titles, units, table, at = [], [], [], 0, 0
@@ -166,25 +177,24 @@ def _cells(text: str) -> list[Cell]:
         elif not _RULE.match(line):
             table = table or number
             if number < len(lines) and _RULE.match(lines[number]):
-                titles = parts
-                units = [
-                    next(((kind, factor) for kind, factor, pattern in _TITLES if pattern.search(title)), None)
-                    for title in titles
-                ]
-                # "$/MWh" over the names of the rows goes for every column that has no unit of its own
-                units[2:] = [unit or units[1] for unit in units[2:]]
-                # and a column called "Change" is in the unit of those before it, if they agree
+                titles, units = parts, [_unit_of(title) for title in parts]
+                # A column called "Change" is in the unit of those before it, if they agree
                 for column, title in enumerate(titles):
                     before = {unit for unit in units[2:column] if unit}
                     if units[column] is None and len(before) == 1 and _WORKED_OUT.search(title):
                         units[column] = before.pop()
             else:
                 start, row_name = at, parts[1]
+                # "Demand (GW)" can be the name of a row, and "$/MWh" can stand over the names of all rows
+                usual = _unit_of(row_name) or (units[1] if len(units) > 1 else None)
                 for column, part in enumerate(parts):
                     title, unit = (titles[column], units[column]) if column < len(titles) else ("", None)
-                    energy = bool(re.search(r"[MGT]Wh\b", title))
+                    if column > 1:
+                        unit = unit or usual
+                    elif not re.fullmatch(r"[\s$\d.,%−-]+", part):  # the year in a name such as "October 2026"
+                        unit = None
                     sums = (bool(_WORKED_OUT.search(re.sub(r"\(.*?\)", "", name))) for name in (row_name, title))
-                    cells.append(Cell(start, start + len(part), table, number, column, unit, energy, *sums))
+                    cells.append(Cell(start, start + len(part), table, number, column, unit, *sums))
                     start += len(part) + 1
         at += len(line) + 1
     return cells
@@ -206,6 +216,8 @@ def find_figures(answer: str) -> list[Figure]:
                 kind, factor, end = name, unit_factor, unit.end()
                 if kind == "power":
                     factor = _POWER[(unit.group("prefix") or unit.group("word") or "")[:1].lower()]
+                    if re.search(r"wh$|hours?$", unit.group(), re.IGNORECASE):
+                        kind = "energy"
                 break
         if match["dollar"] and kind != "price":
             kind, factor = "price", 1
@@ -214,7 +226,8 @@ def find_figures(answer: str) -> list[Figure]:
     # In "between 35 and 42 GW" and in "35 vs. 42 GW" the first number takes the unit of the second.
     for current, following in zip(reversed(found[:-1]), reversed(found[1:]), strict=True):
         between = text[current["end"] : following["match"].start()]
-        if current["kind"] is None and following["kind"] and _JOINS.match(between):
+        a_year = re.fullmatch(r"(?:19|20)\d\d", current["match"]["digits"])
+        if current["kind"] is None and following["kind"] and not a_year and _JOINS.match(between):
             current["kind"], current["factor"] = following["kind"], following["factor"]
 
     cells = _cells(text)
@@ -237,7 +250,7 @@ def find_figures(answer: str) -> list[Figure]:
             if _COUNTED.match(text, match.end()):
                 continue
             kind, factor = "any", 1
-        if kind == "power" and digits in ("1", "1,000", "1000"):  # that is how units are explained
+        if kind in ("power", "energy") and digits in ("1", "1,000", "1000"):  # that is how units are explained
             continue
         scale = _SCALES.get((match["scale"] or match["letter"] or "").lower(), 1)
         slack = _slack(digits) * scale * factor
@@ -250,8 +263,7 @@ def find_figures(answer: str) -> list[Figure]:
         if _EXAMPLE.search(sentence):
             continue
         written = text[match.start() : item["end"]].strip(" ,")
-        energy = written.lower().endswith(("wh", "hour", "hours")) or bool(cell and cell.energy)
-        figures.append(Figure(written, value, kind, slack, match.start(), cell, scale * factor, energy, sentence))
+        figures.append(Figure(written, value, kind, slack, match.start(), cell, scale * factor, sentence))
     return figures
 
 
@@ -264,10 +276,14 @@ _FIELD_KINDS = [  # the first match on the field name wins
     (re.compile(r"mph"), "speed", 1),
     (re.compile(r"w_m2|wm2|sunlight"), "sunlight", 1),
     (re.compile(r"_f$|temp"), "temperature", 1),
-    (re.compile(r"(^|_)twh?$"), "power", 1_000_000),
-    (re.compile(r"(^|_)gwh?$"), "power", 1000),
-    (re.compile(r"(^|_)kwh?$"), "power", 0.001),
-    (re.compile(r"(^|_)mwh?$|capacity"), "power", 1),
+    (re.compile(r"(^|_)twh$"), "energy", 1_000_000),
+    (re.compile(r"(^|_)tw$"), "power", 1_000_000),
+    (re.compile(r"(^|_)gwh$"), "energy", 1000),
+    (re.compile(r"(^|_)gw$"), "power", 1000),
+    (re.compile(r"(^|_)kwh$"), "energy", 0.001),
+    (re.compile(r"(^|_)kw$"), "power", 0.001),
+    (re.compile(r"(^|_)mwh$"), "energy", 1),
+    (re.compile(r"(^|_)mw(_|$)|capacity"), "power", 1),
     (re.compile(r"price|lmp|congestion|spread|usd|greenhouse|^energy$|^loss$|average$|highest$|lowest$"), "price", 1),
 ]
 
@@ -334,7 +350,11 @@ class Facts:
             scales = (1, 1000, 10) if re.search(r"\bcents?\b|¢", figure.sentence) else (1, 1000)
         else:
             candidates = self.values.get(figure.kind, ())
-            scales = (1,)
+            scales = (1, 1000) if re.fullmatch(r"\$[01]\.\d{3,}", figure.text) else (1,)  # 50 × $0.3278 is per kWh
+        if figure.kind == "energy" and re.search(r"\b(?:that|one|an|each|per) hour\b", figure.sentence):
+            candidates = [*candidates, *self.values.get("power", ())]  # 1 MW for an hour is 1 MWh
+        if figure.value < 0 and figure.kind in ("price", "temperature") and re.match(r"[-−]\$?\d", figure.text):
+            candidates = [value for value in candidates if value <= 0]  # a minus may be dropped, but not added
         return any(
             abs(abs(figure.value) * scale - abs(value)) < figure.slack * scale
             for value in candidates
@@ -344,7 +364,7 @@ class Facts:
     def add_up_to(self, figure: Figure) -> bool:
         """True if the figure is the sum or average of one column of a result."""
         for kind, numbers in self.columns:
-            if figure.kind in (kind, "any"):
+            if figure.kind in (kind, "any") or (figure.kind, kind) == ("energy", "power"):  # hours of MW add up to MWh
                 total = sum(numbers)
                 if min(abs(figure.value - total), abs(figure.value - total / len(numbers))) < figure.slack:
                     return True
@@ -422,12 +442,17 @@ def _calculate(numbers: list[float], steps: list[str], in_order: bool) -> float:
     return sum(terms)
 
 
-def _written_out(answer: str, figures: list[Figure]) -> list[tuple[bool, float, float]]:
+_EQUALS = re.compile(r"[^\d\n|=]{0,24}(?:=|≈)[^\d\n|=]{0,12}")
+
+
+def _written_out(answer: str, figures: list[Figure]) -> tuple[list[tuple[bool, float, float]], list[Figure]]:
     """
     The results of the calculations an answer shows, such as 22,188 − 17,311 − 1,383. Each comes with how far it can
     be off because its parts are rounded, and twice: in the units as written, and in the one unit of each kind.
+    The second list has the figures after a "=" that are not the result of the calculation before it.
     """
     text, results = _AFTER_A_MINUS.sub(lambda m: m.group().translate(_OTHER_SIGN), _plain(answer)), []
+    wrong = []
     numbers = list(re.finditer(r"\d[\d,]*(?:\.\d+)?", text))
     chain, steps = numbers[:1], []
     for number, following in zip_longest(numbers, numbers[1:]):
@@ -437,6 +462,7 @@ def _written_out(answer: str, figures: list[Figure]) -> list[tuple[bool, float, 
             steps.append(_DO.get(step["sure"] or step["maybe"], step["sure"] or step["maybe"]))
             continue
         if steps:
+            before = len(results)
             parts = [part.group().rstrip(",") for part in chain]
             written = [float(part.replace(",", "")) for part in parts]
             slacks = [0 if part.isdigit() else _slack(part) for part in parts]  # 24 hours are 24 hours
@@ -444,6 +470,8 @@ def _written_out(answer: str, figures: list[Figure]) -> list[tuple[bool, float, 
                 next((f for f in figures if f.place <= p.start() < f.place + len(f.text)), None) for p in chain
             ]
             factors = [figure.factor if figure else 1 for figure in figure_at]
+            if {figure.kind for figure in figure_at if figure} > {"percent"}:  # 44.2 TWh × 77.6% = 34 TWh
+                factors = [f.factor / 100 if f and f.kind == "percent" else factors[n] for n, f in enumerate(figure_at)]
             for in_units, scale in ((False, [1] * len(parts)), (True, factors)):
                 values = [value * factor for value, factor in zip(written, scale, strict=True)]
                 for in_order in (True, False):
@@ -453,11 +481,15 @@ def _written_out(answer: str, figures: list[Figure]) -> list[tuple[bool, float, 
                         moved = [*values[:at], values[at] + slack * scale[at], *values[at + 1 :]]
                         off += abs(_calculate(moved, steps, in_order) - result)
                     results.append((in_units, result, off))
+            if following and _EQUALS.fullmatch(text, number.end(), following.start()):
+                stated = next((f for f in figures if f.place <= following.start() < f.place + len(f.text)), None)
+                if stated and not _is_result(stated, results[before:], exact=False):
+                    wrong.append(stated)
         chain, steps = [following] if following else [], []
-    return results
+    return results, wrong
 
 
-def _is_result(figure: Figure, results: list[tuple[bool, float, float]]) -> bool:
+def _is_result(figure: Figure, results: list[tuple[bool, float, float]], exact: bool = True) -> bool:
     """True if a calculation in the answer gives this figure."""
     hundred = 100 if figure.kind == "percent" or re.search(r"cent|¢", figure.text) else 1
     for in_units, result, off in results:
@@ -465,7 +497,7 @@ def _is_result(figure: Figure, results: list[tuple[bool, float, float]]) -> bool
         if not in_units:
             value, slack = value / figure.factor, slack / figure.factor
         for times in {1, hundred}:
-            if abs(abs(value) - abs(result) * times) <= slack + min(off * times, slack):
+            if abs(abs(value) - abs(result) * times) <= slack + (min(off * times, slack) if exact else off * times):
                 return True
     return False
 
@@ -474,7 +506,7 @@ def _is_from_two(figure: Figure, first: Figure, second: Figure) -> bool:
     """True if these two give it: as a sum, a difference, a share, a change or a ratio, or as energy times price."""
     exact = figure.slack <= abs(figure.value) / 1000  # 24,975 is no accident, but 25 can be
     if _alike(figure, first, second) and (exact or figure.cell or _RELATES.search(figure.sentence)):
-        slack = first.slack + second.slack
+        slack = min(first.slack + second.slack, figure.slack)
         if _is(figure, first.value + second.value, slack) or _is(figure, first.value - second.value, slack):
             return True
     shares = "percent" not in (first.kind, second.kind)  # a share of two shares says nothing
@@ -482,9 +514,12 @@ def _is_from_two(figure: Figure, first: Figure, second: Figure) -> bool:
         share = abs(first.value / second.value) * (100 if figure.kind == "percent" else 1)
         off = share * (first.slack / abs(first.value) + second.slack / abs(second.value))
         change = abs(share - 100) if figure.kind == "percent" else share
-        if any(_is(figure, value, min(off, figure.slack)) for value in (share, change)):
+        after = figure.sentence.partition(figure.text)[2]  # "39% less" is a change, "61% of it" is a share
+        said = re.match(r"\s*(?:(of)\b|(?:more|less|fewer|higher|lower|above|below|over|under|cheaper)\b)", after)
+        fits = (share, change) if not said or figure.kind == "ratio" else (share,) if said[1] else (change,)
+        if any(_is(figure, value, min(off, figure.slack)) for value in fits):
             return True
-    if figure.kind == "price" and first.energy and second.kind == "price":
+    if figure.kind == "price" and first.kind == "energy" and second.kind == "price":
         cost = figure.value / 1000 if re.search(r"cent|¢", figure.text) else figure.value
         return abs(cost - first.value * second.value) <= abs(cost) * figure.slack / abs(figure.value or 1)
     return False
@@ -513,13 +548,14 @@ def _is_from_a_table(figure: Figure, known: list[Figure]) -> bool:
     True if a table in the answer gives it. In a row called "Gap", "Total" or the like, a figure follows from the
     rows above it, and in such a column from the ones before it. Outside of the table it can be a column's total.
     """
-    here, above, before, columns, outside = figure.cell, [], [], {}, []
+    here, above, before, columns, rows, outside = figure.cell, [], [], {}, {}, []
     for other in sorted(known, key=lambda other: other.place):
         there = other.cell
         if not there:
             outside.append(other)
         elif not here or here.table != there.table:
             columns.setdefault((there.table, there.column), []).append(other)
+            rows.setdefault(there.row, []).append(other)
         elif here.sum_row and there.column == here.column and there.row < here.row:
             above.append(other)
         elif here.sum_column and there.row == here.row and there.column < here.column:
@@ -531,6 +567,8 @@ def _is_from_a_table(figure: Figure, known: list[Figure]) -> bool:
         len(line) == 2 and here and here.table == line[0].cell.table and _is_from_pair(figure, *line) for line in lines
     ):
         return True
+    if not here and any(len(line) == 2 and _is_from_pair(figure, *line) for line in rows.values()):
+        return True  # "The gap is $18" under a table with a column for each of the two
     rest, slack = sum(other.value for other in above), sum(other.slack for other in above)
     if above and any(_alike(figure, whole, *above) and _is(figure, whole.value - rest, slack) for whole in outside):
         return True  # "All others", when the total is only in the text
@@ -545,9 +583,9 @@ def _follows_from(figure: Figure, known: list[Figure]) -> bool:
     if any(_alike(figure, other) and _same(figure, other) for other in known) or _is_from_a_table(figure, known):
         return True
     others = [other for other in known if abs(other.place - figure.place) < CLOSE_BY]
-    if figure.energy:  # 53.6 GW all day long are about 1,300 GWh, and 100 MW all year 876,000 MWh
-        power = [other for other in others if other.kind == "power" and not other.energy]
-        if any(_is(figure, hours * o.value, hours * o.slack) for o in power for hours in (24, 8760)):
+    if figure.kind == "energy":  # 53.6 GW all day long are about 1,300 GWh, and 100 MW all year 876,000 MWh
+        power = [other for other in others if other.kind == "power"]
+        if any(_is(figure, hours * o.value, hours * o.slack) for o in power for hours in HOURS):
             return True
     for first in others:
         for second in others:
@@ -587,12 +625,15 @@ def check(answer: str, results: list[str], said_before: str = "") -> dict:
         said = any(_alike(figure, other) and _same(figure, other) for other in asked)
         looked_up = facts.hold(figure) or facts.add_up_to(figure)
         (sourced if looked_up else repeated if said else open_).append(figure)
-    shown = _written_out(answer, figures)
+    shown, wrong = _written_out(answer, figures)
     known = sourced + repeated + [figure for figure in open_ if facts.differ_by(figure)]
-    open_ = [figure for figure in open_ if figure not in known]
+    known = [figure for figure in known if figure not in wrong]
+    repeated = [figure for figure in repeated if figure not in wrong]
+    open_ = [figure for figure in open_ if figure not in known and figure not in wrong]
     while found := [figure for figure in open_ if _is_result(figure, shown) or _follows_from(figure, known)]:
         known += found  # a share can follow from a total that was only just found to be right
         open_ = [figure for figure in open_ if figure not in found]
+    open_ = sorted(open_ + wrong, key=lambda figure: figure.place)
     once = lambda some: list(dict.fromkeys(figure.text for figure in some))
     ages = _ages_in_another_unit(answer, results)
     return {

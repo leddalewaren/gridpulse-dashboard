@@ -439,6 +439,11 @@ def _past_day(gp: GridPulse, key: str, day) -> dict:
     del whole["day"], whole["at_the_newest_readings_hour_mw"]  # the second is about the hour the day ended with
     date_text = f"{date:%A, %B} {date.day}, {date.year}"
     special = next((name for name, when in special_days(date.year).items() if when == date), None)
+
+    def against_forecast(row) -> dict:
+        forecast = planned.get(row.datetime)
+        return {"operator_forecast": _round(forecast), "above_forecast": forecast and _round(row.mw - forecast)}
+
     result = {
         "region": region.name,
         **({"covers": _COVERS[key]} if key in _COVERS else {}),
@@ -449,7 +454,7 @@ def _past_day(gp: GridPulse, key: str, day) -> dict:
                 {
                     "hour_ending": clock(row.datetime, region.tz).split(" on ")[0],
                     "demand": _round(row.mw),
-                    **({"operator_forecast": _round(planned.get(row.datetime))} if planned else {}),
+                    **(against_forecast(row) if planned else {}),
                 }
                 for row in demand.itertuples()
             ]

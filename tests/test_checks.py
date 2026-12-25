@@ -435,6 +435,22 @@ def test_a_year_in_a_title_is_no_figure_and_a_change_has_the_unit_of_its_columns
     assert check(LAST_YEAR.format("+232.1"), data)["unsourced"] == ["232.1"]
 
 
+IOWA = """Coal's share fell in 2025 to 25.6%, or from 44.2 TWh × 77.6% = {} in 2005 to 75.2 TWh × 27.9% = 21 TWh now.
+
+| Share of generation | 2005 | 2025 |
+|---|---|---|
+| Coal | 77.6% | 25.6 |
+| **Total generation (TWh)** | **44.2** | **{}** |"""
+
+
+def test_a_row_can_have_a_unit_of_its_own_and_a_share_can_be_taken_of_a_total():
+    rows = [[2005, 44.2, 77.6], [2025, 74.5, 25.6]]
+    years = {"columns": ["year", "twh", "coal_percent"], "rows": rows}
+    data = [json.dumps({"by_year": years, "twh": 75.2, "coal_percent": 27.9})]
+    assert check(IOWA.format("34 TWh", "74.5"), data)["unsourced"] == []
+    assert check(IOWA.format("43 TWh", "75.4"), data)["unsourced"] == ["43 TWh", "75.4"]
+
+
 def test_brackets_in_a_calculation_are_understood():
     data = [json.dumps({"zones": [{"price": 40.27, "energy": 28.15, "congestion": 0.35, "loss": -0.41}]})]
     text = "Carbon is ${}/MWh, because $40.27 − ($28.15 + $0.35 − $0.41) = ${}."
@@ -453,3 +469,80 @@ def test_the_others_are_the_rest_of_a_total_in_the_text():
     text = "Of 4.2 GW, one is most.\n\n| Plant | GW |\n|---|---|\n| Offshore | 2.6 |\n| All others | {} |"
     assert check(text.format("1.6"), data)["unsourced"] == []
     assert check(text.format("1.9"), data)["unsourced"] == ["1.9"]
+
+
+THURSDAY = json.dumps(
+    {
+        "gwh": 2180.3,
+        "demand_mw": 94760,
+        "a_day_before_mw": 94720,
+        "price": 38.91,
+        "california_mw": 25200,
+        "due_in_2027_gw": 21.8,
+        "demand_was_above_it_by_mw_on_average": 868,
+        "cities": [{"city": "Albany, NY", "temperature_f": 18.8}],
+        "price_cents_per_kwh": 32.78,
+    }
+)
+
+
+@pytest.mark.parametrize(
+    "right, wrong, found",
+    [
+        # what stands after a "=" is the result of all that stands before it
+        ("94,760 − 25,200 = 69,560 MW", "94,760 − 25,200 − 868 = 69,560 MW", ["69,560 MW"]),
+        # energy is no power
+        ("PJM used 2,180 GWh on Thursday.", "PJM used 2,180 GW on Thursday.", ["2,180 GW"]),
+        ("In that hour, 94,760 MW are 94,760 MWh.", "Demand was 868 MWh above the forecast.", ["868 MWh"]),
+        # two rounded numbers can't explain a small one
+        (
+            "PJM uses 94,760 MW (94.8 GW), 40 MW more than the 94,720 MW before.",
+            "PJM uses 94,760 MW (94.8 GW), 12 MW more than the 94,720 MW before.",
+            ["12 MW"],
+        ),
+        # words that look like a month
+        ("Demand declined.", "Demand declined 45%.", ["45%"]),
+        ("$38.91 may look high.", "$39.81 may look high.", ["$39.81"]),
+        # a share is no change
+        (
+            "California uses 25.2 GW, 27% of PJM's 94.8 GW and 73% less.",
+            "California uses 25.2 GW, 27% less than PJM's 94.8 GW.",
+            ["27%"],
+        ),
+        # a minus can be dropped, as in "it fell by 18.8", but not added
+        ("Albany has 18.8°F.", "Albany has −18.8°F.", ["−18.8°F"]),
+        # names of fields, years, and units that are rarely seen
+        ("Demand was 868 MW above the forecast.", "Demand was 886 MW above the forecast.", ["886 MW"]),
+        ("In 2027, 21.8 GW is due.", "In 2027, 28.1 GW is due.", ["28.1 GW"]),
+        ("That is 3,891 cents per MWh.", "That is 3.9 cents per MWh.", ["3.9 cents per MWh"]),
+        (
+            "| City | Temp (°C) |\n|---|---|\n| Albany | -7.3 |",
+            "| City | Temp (°C) |\n|---|---|\n| Albany | 18.8 |",
+            ["18.8"],
+        ),
+        (
+            "Cincuenta kWh cuestan 50 × $0.3278 = $16.39, hace 1.5 horas.",
+            "50 × $0.3728 = $18.64",
+            ["$0.3728"],
+        ),
+    ],
+)
+def test_what_a_second_reader_found(right, wrong, found):
+    question = "What do 50 kWh cost?"
+    assert check(right, [THURSDAY], question)["unsourced"] == []
+    assert check(wrong, [THURSDAY], question)["unsourced"] == found
+
+
+BILL = """The gap between the two states is {}¢/kWh, and power for a month of 30 days is 12 MW × 720 hours = {} MWh.
+
+| Ohio price | California | Ohio |
+|---|---|---|
+| October 2026 (newest) | 32.78¢ | 10.41¢ |
+| October 2025 | 31.77¢ | 9.02¢ |"""
+
+
+def test_two_columns_have_a_gap_and_a_year_in_a_name_is_no_figure():
+    data = [json.dumps({"cents_per_kwh": [32.78, 10.41, 31.77, 9.02]})]
+    assert check(BILL.format("22.37", "8,640"), data, "We use 12 MW.")["unsourced"] == []
+    wrong = check(BILL.format("23.27", "8,460"), data, "We use 12 MW.")["unsourced"]
+    assert wrong == ["23.27¢/kWh", "8,460 MWh"]
