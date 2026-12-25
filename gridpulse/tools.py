@@ -657,7 +657,7 @@ def _past_generation(gp: GridPulse, key: str, hours: int) -> dict:
     if key == "caiso" and source.startswith("EIA"):
         notes += " CAISO did not answer, and EIA has less solar, wind and batteries there. Don't compare it with now."
     return {
-        "hourly_history": {"columns": columns, "rows": [[row.get(name) for name in columns] for row in hourly]},
+        "hourly_history_mw": {"columns": columns, "rows": [[row.get(name) for name in columns] for row in hourly]},
         "daily_gwh": [
             {
                 "day": day,

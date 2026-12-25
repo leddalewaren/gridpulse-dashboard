@@ -19,7 +19,7 @@ def use(clock_at):
 
 def by_hour(result):
     """The hourly table of the fuel mix as one dict for each hour."""
-    table = result["hourly_history"]
+    table = result["hourly_history_mw"]
     return [dict(zip(table["columns"], row, strict=True)) for row in table["rows"]]
 
 
@@ -261,7 +261,7 @@ def test_the_reading_of_now_stays_when_the_history_is_missing(use, missing):
             return pd.DataFrame(columns=fuels.COLUMNS)
 
     r = use("get_fuel_mix", Forgetful(), iso="caiso", hours=24)
-    assert r["regions"][0]["total_generation_mw"] == 16651 and "hourly_history" not in r
+    assert r["regions"][0]["total_generation_mw"] == 16651 and "hourly_history_mw" not in r
     assert r["history_notes"].startswith("The hourly history is missing")
 
 

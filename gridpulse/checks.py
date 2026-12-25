@@ -272,18 +272,21 @@ class Facts:
                 self._read(result, "")
 
     def _read(self, data, field: str) -> None:
+        if isinstance(data, dict) and set(data) == {"columns", "rows"}:  # a long table, with its titles only once
+            data = [dict(zip(data["columns"], row, strict=False)) for row in data["rows"]]
+        # {"Solar": 120} under "by_fuel_mw" takes its meaning from the outer name
+        full = lambda name: name if _kind_of(name)[0] != "any" or not field else f"{name}_{field}"
         if isinstance(data, dict):
             if isinstance(data.get("city"), str):
                 self.cities.setdefault(data["city"].partition(",")[0], set()).update(_temperatures(data))
             for name, value in data.items():
-                # {"Solar": 120} under "by_fuel_mw" takes its meaning from the outer name
-                self._read(value, name if _kind_of(name)[0] != "any" or not field else f"{name}_{field}")
+                self._read(value, full(name))
         elif isinstance(data, list):
             for item in data:
                 self._read(item, field)
             for name in {key for row in data if isinstance(row, dict) for key in row}:
                 numbers = [row[name] for row in data if isinstance(row, dict) and _is_number(row.get(name))]
-                kind, factor = _kind_of(name)
+                kind, factor = _kind_of(full(name))
                 if len(numbers) > 1:
                     self.columns.append((kind, [number * factor for number in numbers]))
         elif _is_number(data):

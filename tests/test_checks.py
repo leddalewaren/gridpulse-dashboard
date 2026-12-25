@@ -349,3 +349,10 @@ def test_an_age_keeps_its_unit():
     data = [json.dumps({"regions": [{"age": "68 minutes old"}, {"age": "30.7 hours old"}]})]
     assert check("PJM's reading is 68 hours old.", data)["unsourced"] == ["68 hours old"]
     assert check("One is 68 minutes old, the other about 31 hours old, and gas 3 days old.", data)["unsourced"] == []
+
+
+def test_a_long_table_with_one_line_of_titles_is_understood():
+    rows = [["4:00 PM", 3100, 40.1], ["5:00 PM", 1087, 38.0], ["6:00 PM", 0, 35.5]]
+    data = [json.dumps({"hourly_history_mw": {"columns": ["hour", "Solar", "renewable_percent"], "rows": rows}})]
+    assert check("Solar made 3,100 MW, then 1.1 GW, 4,187 MWh in all, and 38% was renewable.", data)["unsourced"] == []
+    assert check("Solar made 38 MW, and 3,100% was renewable.", data)["unsourced"] == ["38 MW", "3,100%"]
