@@ -7,6 +7,7 @@ import pytest
 
 from gridpulse import prices, tools
 from gridpulse._http import SourceError
+from gridpulse.nws import EVENTS
 from tests.grid import NOW, Grid, demand_rows, generation
 
 
@@ -320,7 +321,7 @@ def test_a_city_has_its_own_clock(use, monkeypatch):
     """Chicago belongs to PJM, which keeps Eastern time."""
     here = Grid().weather().assign(iso="pjm", city="Chicago")
     monkeypatch.setattr(Grid, "weather", lambda self, every_city=False: here)
-    assert use("get_weather")["cities"][0]["time"] == "8:00 PM CST on Dec 24"
+    assert city(use("get_weather"), "Chicago, IL")["time"] == "8:00 PM CST on Dec 24"
 
 
 def test_a_forecast_says_where_it_ends(use):
@@ -355,16 +356,84 @@ def test_prices_say_first_that_they_are_not_typical(use):
     assert first[0] == "what_this_is" and "typical" in first[1]
 
 
+# ── Weather ──────────────────────────────────────────────────────────────────
+
+
+def city(result, name):
+    return next(row for row in result["cities"] if row["city"] == name)
+
+
 def test_the_warmest_and_the_coldest_city_are_named(use):
     result = use("get_weather")
-    assert result["warmest"] == result["coldest"] == {"city": "Los Angeles", "temperature_f": 58.1}
+    assert result["warmest"] == result["coldest"] == {"city": "Los Angeles, CA", "temperature_f": 58.1}
+    assert result["age"] == "8 minutes old"
 
 
-def test_weather_brings_the_warnings(use):
+def test_every_city_has_a_tonight_and_a_tomorrow_and_the_hours_are_named(use):
+    """There was nothing about Houston tonight, and what there was about Boston ended at half past five."""
+    result = use("get_weather")
+    here = city(result, "Los Angeles, CA")
+    assert (here["tonight"], here["tomorrow"]) == ("50 to 58°F, gusts to 15 mph", "49 to 66°F, gusts to 10 mph")
+    assert "tonight from 6 PM to 6 AM" in result["forecast"] and "today" not in here  # it is over there
+
+
+def test_a_city_with_a_grid_area_of_its_own_is_not_in_the_demand_around_it(use, monkeypatch):
+    """Seattle passed for a part of Bonneville's demand, and Portland too."""
+    west = [Grid().weather().assign(city=name) for name in ("Seattle", "Portland", "Riverside")]
+    monkeypatch.setattr(Grid, "weather", lambda self, every_city=False: pd.concat(west))
+    regions = {row["city"]: row["region"] for row in use("get_weather")["cities"]}
+    assert regions["Seattle, WA"] == regions["Portland, OR"] == "BPA area, but not in its demand"
+    assert regions["Los Angeles, CA"] == "CAISO area, but not in its demand" and regions["Riverside, CA"] == "CAISO"
+
+
+def test_each_state_has_its_own_warning(use, monkeypatch):
+    storms = [("OR", 2, "2026-12-25 09:00", "2026-12-26 06:00"), ("WA", 1, "2026-12-24 21:00", "2026-12-25 18:00")]
+    storms.append(("AK", 3, "2026-12-24 21:00", "2026-12-25 18:00"))
+    table = pd.DataFrame(storms, columns=["state", "areas", "begins", "until"]).assign(
+        tz="America/Los_Angeles", event="Winter Storm Warning", why="snow"
+    )
+    table[["begins", "until"]] = table[["begins", "until"]].apply(pd.to_datetime)
+    monkeypatch.setattr(Grid, "alerts_by_state", lambda self: table)
     (warning,) = use("get_weather")["weather_warnings"]
-    assert warning["warning"] == "Winter Storm Warning" and warning["why_it_matters"] == "snow"
-    (place,) = warning["only_in"]
-    assert place["region"] == "MISO" and place["states"] == "MI" and place["until"] == "9:00 AM CST on Dec 25"
+    assert warning == {
+        "warning": "Winter Storm Warning",
+        "why_it_matters": "snow",
+        "only_in": {
+            "Oregon": "2 areas, from 1:00 AM PST on Dec 25 until 10:00 PM PST on Dec 25",
+            "Washington": "1 area until 10:00 AM PST on Dec 25",
+        },
+    }
+
+
+def test_no_warnings_says_which_ones_were_looked_for(use, monkeypatch):
+    """Houston was under a freeze warning, and the tool said there was none. It had never asked for that kind."""
+    nothing = Grid().alerts_by_state().iloc[:0]
+    monkeypatch.setattr(Grid, "alerts_by_state", lambda self: nothing)
+    result = use("get_weather")
+    assert result["weather_warnings"] == []
+    assert all(event.rsplit(" ", 1)[0].lower() in result["warnings_cover"] for event in EVENTS)
+    assert "Floods, advisories, Alaska and Hawaii are not in here" in result["warnings_cover"]
+
+
+@pytest.mark.parametrize(
+    "broken, field, words",
+    [
+        ("weather", "weather_now", "Missing: Open-Meteo did not answer in time"),
+        ("weather_forecast", "forecast", "Missing: Open-Meteo did not answer in time"),
+        ("alerts_by_state", "weather_warnings", "Unknown: Open-Meteo did not answer in time"),
+    ],
+)
+def test_a_source_that_fails_costs_only_its_own_part_and_never_reads_like_none(use, monkeypatch, broken, field, words):
+    def fail(self, **kwargs):
+        raise SourceError("Open-Meteo", "did not answer in time")
+
+    monkeypatch.setattr(Grid, broken, fail)
+    result = use("get_weather")
+    assert result[field] == words and "error" not in result
+    assert result["cities"] and ("warnings_cover" in result) == (broken != "alerts_by_state")
+    for name in ("weather", "weather_forecast", "alerts_by_state"):
+        monkeypatch.setattr(Grid, name, fail)
+    assert use("get_weather") == {"error": "Open-Meteo did not answer in time"}
 
 
 @pytest.mark.parametrize("name", [tool["name"] for tool in tools.DEFINITIONS])
@@ -385,7 +454,6 @@ def test_a_ranking_keeps_old_readings_apart(use):
 
 
 def test_missing_numbers_become_null_and_the_text_is_valid_json(use):
-    assert use("get_weather")["cities"][0]["next_12_hours"]["most_sunlight_w_m2"] == 0
     assert use("get_interconnection_queue")["asked_to_connect"]["largest"][0]["planned_online"] is None
 
 

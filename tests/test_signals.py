@@ -140,19 +140,24 @@ def test_gas_that_moved_and_storage_that_is_low():
 
 
 def warnings(*rows):
-    return pd.DataFrame(rows, columns=["iso", "event", "why", "states", "areas"])
+    return pd.DataFrame(rows, columns=["state", "event", "why"])
 
 
 def test_one_statement_for_each_kind_of_warning():
     found = rules.from_alerts(
         warnings(
-            ("miso", "Winter Storm Warning", "ice and snow bring down lines", "MI, WI", 30),
-            ("pjm", "Winter Storm Warning", "ice and snow bring down lines", "MI, OH", 12),
-            ("ercot", "Freeze Watch", "cold", "TX", 9),
+            ("FL", "Hurricane Warning", "wind brings down lines"),  # no main region serves Florida
+            ("WI", "Winter Storm Warning", "ice and snow bring down lines"),
+            ("MI", "Winter Storm Warning", "ice and snow bring down lines"),
+            ("AK", "Blizzard Warning", "ice and snow bring down lines"),
+            ("TX", "Freeze Watch", "cold"),
         )
     )
-    assert headlines(found) == ["Winter Storm Warning in MI, OH, WI"]
-    assert found[0]["detail"] == "In the Midwest and the Mid-Atlantic. Why it matters: ice and snow bring down lines."
+    assert headlines(found) == ["Hurricane Warning in FL", "Winter Storm Warning in MI, WI"]
+    assert [signal["detail"] for signal in found] == [
+        "In Florida. Why it matters: wind brings down lines.",
+        "Widest in Wisconsin. Why it matters: ice and snow bring down lines.",
+    ]
     assert not rules.from_alerts(pd.DataFrame())
 
 

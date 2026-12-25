@@ -340,6 +340,8 @@ def _temperatures(data: dict) -> set[float]:
     for name, value in data.items():
         if isinstance(value, dict):
             found |= _temperatures(value)
+        elif isinstance(value, str):  # "43 to 49°F, gusts to 17 mph"
+            found |= {figure.value for figure in find_figures(value) if figure.kind == "temperature"}
         elif _is_number(value) and _kind_of(name)[0] == "temperature":
             found.add(value)
     return found

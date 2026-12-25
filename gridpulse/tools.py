@@ -17,10 +17,12 @@ import pandas as pd
 
 from . import demand_model, fuels
 from ._json import clean
-from ._time import age_hours, age_text, clock, iso_z, to_local
+from ._time import age_hours, age_text, clock, iso_z, to_local, utc_now
+from ._together import together
+from .nws import EVENTS, OFF_THE_MAINLAND
 from .prices import SPP_WEST, comparable
 from .queue import URLS, no_list, state_code
-from .regions import CITIES, EVERYWHERE, LOWER_48, MAIN, MARKETS, REGIONS, BadQuestion, region_key
+from .regions import CITIES, EVERYWHERE, LOWER_48, MAIN, MARKETS, REGIONS, BadQuestion, City, region_key
 from .states import STATE_NAMES, STATE_REGION
 
 if TYPE_CHECKING:
@@ -35,7 +37,7 @@ _REGION = (
 )
 _UTILITIES = "; ".join(f"{key} ({REGIONS[key].name})" for key in REGIONS if key not in MAIN)
 _LABEL = {key: REGIONS[key].label if key in REGIONS else key.title() for key in CITIES}  # also "Southeast"
-_CITIES = "; ".join(f"{_LABEL[key]}: {', '.join(city.name for city in cities)}" for key, cities in CITIES.items())
+_CITIES = "; ".join(f"{city.name}, {city.state}" for cities in CITIES.values() for city in cities)
 
 DEFINITIONS = [
     {
@@ -143,9 +145,10 @@ DEFINITIONS = [
     {
         "name": "get_weather",
         "description": (
-            f"Weather now in {sum(map(len, CITIES.values()))} large cities ({_CITIES}): temperature, "
-            "feels-like, wind, humidity and sunlight in W/m², and for the first city of each main region the range for "
-            "the next 12 hours. Also lists the active weather warnings that can strain a grid, by region."
+            f"Weather in {sum(map(len, CITIES.values()))} large cities ({_CITIES}): temperature, feels-like, wind, sky "
+            "and sunlight in W/m² now, and the lowest and highest temperature and strongest gust of today, tonight and "
+            "tomorrow. Also the National Weather Service's warnings for each state of the Lower 48: storms, tornadoes, "
+            "hurricanes, wind, snow, ice, cold, freezes, heat and fire weather. No floods, and no Alaska or Hawaii."
         ),
         "input_schema": {"type": "object", "properties": {}, "required": []},
     },
@@ -198,9 +201,9 @@ DEFINITIONS = [
 # ── Helpers ──────────────────────────────────────────────────────────────────
 
 
-def _when(moment, iso: str, tz: str = "") -> dict:
-    clock_there = tz or EVERYWHERE.get(iso, LOWER_48).tz
-    return {"time": clock(moment, clock_there), "time_utc": iso_z(moment), "age": age_text(moment)}
+def _when(moment, iso: str) -> dict:
+    there = EVERYWHERE.get(iso, LOWER_48).tz
+    return {"time": clock(moment, there), "time_utc": iso_z(moment), "age": age_text(moment)}
 
 
 def _hours(value, default: int, most: int) -> int:
@@ -622,68 +625,84 @@ def _generation(gp: GridPulse, iso="all", hours=None) -> dict:
     return result
 
 
-def _weather(gp: GridPulse) -> dict:
-    now = gp.market.weather(every_city=True)
-    if now.empty:
-        return {"error": "The weather service did not answer"}
-    try:
-        ahead = gp.market.weather_forecast(hours=12)
-    except Exception:
-        ahead = pd.DataFrame(columns=["iso"])
-    clocks = {city.name: city.tz for group in CITIES.values() for city in group}
-    cities = []
-    for row in now.to_dict("records"):
-        first = row["iso"] in MAIN and row["city"] == REGIONS[row["iso"]].city
-        nxt = ahead[ahead["iso"] == row["iso"]] if first else ahead.iloc[:0]
-        cities.append(
-            {
-                "city": row["city"],
-                "region": _LABEL[row["iso"]],
-                "temperature_f": _round(row["temp_f"], 1),
-                "feels_like_f": _round(row["feels_like_f"], 1),
-                "wind_mph": _round(row["wind_mph"], 1),
-                "humidity_percent": _round(row["humidity_pct"]),
-                "sunlight_w_m2": _round(row["sunlight_w_m2"]),
-                "sky": row["sky"],
-                **_when(row["datetime"], row["iso"], clocks.get(row["city"], "")),
-            }
-        )
-        if len(nxt):
-            cities[-1]["next_12_hours"] = {
-                "low_f": _round(nxt["temp_f"].min(), 1),
-                "high_f": _round(nxt["temp_f"].max(), 1),
-                "strongest_wind_mph": _round(nxt["wind_mph"].max(), 1),
-                "most_sunlight_w_m2": _round(nxt["solar_wm2"].max()),
-            }
-    by_warmth = sorted((city for city in cities if city["temperature_f"] is not None), key=lambda c: c["temperature_f"])
-    ends = {
-        name: {k: by_warmth[i][k] for k in ("city", "temperature_f")} for name, i in (("warmest", -1), ("coldest", 0))
+def _city_weather(key: str, city: City, now: dict | None, ahead: dict) -> dict:
+    """One city. A city whose utility runs a grid area of its own must not pass for a part of the region's demand."""
+    reading = now and {
+        "time": clock(now["datetime"], city.tz),
+        "temperature_f": _round(now["temp_f"], 1),
+        "feels_like_f": _round(now["feels_like_f"], 1),
+        "wind_mph": _round(now["wind_mph"], 1),
+        "sky": now["sky"],
+        "sunlight_w_m2": _round(now["sunlight_w_m2"]),
     }
-    try:
-        warnings = [
+    region = f"{_LABEL[key]} area, but not in its demand" if city.apart else _LABEL[key]
+    return {"city": f"{city.name}, {city.state}", "region": region, **(reading or {}), **ahead}
+
+
+def _warnings(table: pd.DataFrame) -> dict:
+    """The warnings by kind, each state with its own times. What is covered is said, or "none" would mean too much."""
+
+    def in_force(row) -> str:  # "3 areas, from 9:00 PM PST on Dec 25 until 12:00 PM PST on Dec 26"
+        begins = f", from {clock(row.begins, row.tz)}" if row.begins > utc_now() else ""
+        return f"{row.areas} area{'s' if row.areas > 1 else ''}{begins} until {clock(row.until, row.tz)}"
+
+    kinds = ", ".join(dict.fromkeys(event.rsplit(" ", 1)[0].lower() for event in EVENTS))
+    return {
+        "weather_warnings": [
             {
                 "warning": event,
                 "why_it_matters": rows["why"].iloc[0],
-                "only_in": [
-                    {
-                        "region": REGIONS[row.iso].label,
-                        "states": row.states,
-                        "areas": row.areas,
-                        "until": clock(row.until, REGIONS[row.iso].tz),
-                    }
-                    for row in rows.itertuples()
-                ],
+                "only_in": {STATE_NAMES[row.state]: in_force(row) for row in rows.itertuples()},
             }
-            for event, rows in gp.alerts().groupby("event", sort=False)
-        ]
-    except RuntimeError as error:
-        warnings = str(error)
+            for event, rows in table[~table["state"].isin(OFF_THE_MAINLAND)].groupby("event", sort=False)
+        ],
+        "warnings_cover": f"The Lower 48 states and these kinds: {kinds}. A state that isn't listed has none of them. "
+        "A warning means expected or happening, a watch possible. An area is a county or a forecast zone, and the "
+        "times are those of the first and the last one. Floods, advisories, Alaska and Hawaii are not in here.",
+    }
+
+
+def _weather(gp: GridPulse) -> dict:
+    jobs = {
+        "now": lambda: gp.market.weather(every_city=True),
+        "ahead": gp.market.weather_forecast,
+        "warnings": gp.alerts_by_state,
+    }
+    found, errors = together(jobs)
+    why = {name: str(e) if isinstance(e, RuntimeError) else "a fault in GridPulse" for name, e in errors.items()}
+    if not found:
+        return {"error": ". ".join(dict.fromkeys(why.values()))}
+    now = {row["city"]: row for row in found.get("now", pd.DataFrame()).to_dict("records")}
+    ahead: dict[str, dict[str, str]] = {}
+    for row in found.get("ahead", pd.DataFrame()).itertuples():
+        text = f"{round(row.low_f)} to {round(row.high_f)}°F, gusts to {round(row.gust_mph)} mph"
+        ahead.setdefault(row.city, {})[row.part] = text
+    cities = [
+        _city_weather(key, city, now.get(city.name), ahead.get(city.name, {}))
+        for key, group in CITIES.items()
+        for city in group
+        if city.name in now or city.name in ahead
+    ]
+    if now:
+        oldest = min(row["datetime"] for row in now.values())
+        by_warmth = sorted((c for c in cities if "temperature_f" in c), key=lambda c: c["temperature_f"])
+        result = {"age": age_text(oldest), "time_utc": iso_z(oldest)}
+        for name, city in (("warmest", by_warmth[-1]), ("coldest", by_warmth[0])):
+            result[name] = {k: city[k] for k in ("city", "temperature_f")}
+    else:
+        result = {"weather_now": f"Missing: {why.get('now', 'Open-Meteo sent no readings')}"}
+    result["forecast"] = (
+        "today is from now to 6 PM, tonight from 6 PM to 6 AM, tomorrow from 6 AM to 6 PM, on each city's own clock"
+        if ahead
+        else f"Missing: {why.get('ahead', 'Open-Meteo sent none')}"
+    )
+    known = "warnings" in found
     return {
-        **ends,
+        **result,
         "cities": cities,
-        "weather_warnings": warnings,
-        "notes": "Sunlight is 0 at night. An empty list of warnings means there are none. "
-        "Sources: Open-Meteo, and the National Weather Service for warnings.",
+        **(_warnings(found["warnings"]) if known else {"weather_warnings": f"Unknown: {why['warnings']}"}),
+        "notes": "Sunlight is 0 at night. A city that isn't in its region's demand has a utility with a grid area of "
+        "its own. Sources: Open-Meteo, and the National Weather Service for the warnings.",
     }
 
 

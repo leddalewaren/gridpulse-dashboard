@@ -51,7 +51,7 @@ The page is open to your own computer only. `gridpulse serve --host 0.0.0.0` ope
 | Planned plants, retail prices, gas | EIA | days to two months |
 | Weather and warnings | Open-Meteo and the National Weather Service | minutes |
 
-The page and the agent say how old their numbers are, and old ones are marked. When a source fails, its last numbers stay for a few hours, with their age. After that the page says what is missing. It doesn't fill the gap with a guess.
+The page and the agent say how old their numbers are, and old ones are marked. When a source fails, its last numbers stay for a few hours, with their age, and weather warnings for one hour. After that the page says what is missing. It doesn't fill the gap with a guess.
 
 EIA does. Until a region's reading arrives, it lists the operator's forecast as demand, and when a feed stops, it repeats old numbers, once for eleven days. GridPulse recognizes both and leaves them out. EIA also counts the charging of California's batteries as demand, which at noon is about a third of what it shows. That's why California's demand comes from its grid operator.
 

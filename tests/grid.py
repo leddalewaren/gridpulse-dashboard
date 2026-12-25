@@ -119,27 +119,22 @@ class Grid:
         return {"week_ending": "2026-12-18", "bcf": 3655, "difference_percent": 6.3, "change_bcf": -101, "regions": []}
 
     def weather(self, every_city=False):
-        reading = {"temp_f": 58.1, "feels_like_f": 57.0, "wind_mph": 3.2, "humidity_pct": 71, "sunlight_w_m2": 0.0}
+        reading = {"temp_f": 58.1, "feels_like_f": 57.0, "wind_mph": 3.2, "sunlight_w_m2": 0.0}
         where = {"iso": "caiso", "city": "Los Angeles", "datetime": T("2026-12-25 02:00"), "sky": "clear", "icon": "🌙"}
         return pd.DataFrame([{**where, **reading}])
 
-    def weather_forecast(self, hours):
-        return pd.DataFrame(
-            {"iso": "caiso", "temp_f": [58.0, 50.5], "wind_mph": [3.0, 6.0], "solar_wm2": [0.0, float("nan")]}
-        )
+    def weather_forecast(self):
+        rows = [("tonight", 49.7, 58.0, 14.6), ("tomorrow", 48.6, 66.2, 9.8)]
+        df = pd.DataFrame(rows, columns=["part", "low_f", "high_f", "gust_mph"])
+        return df.assign(city="Los Angeles")
 
     def alerts_by_state(self):
-        row = {
-            "state": "MI",
-            "event": "Winter Storm Warning",
-            "why": "snow",
-            "areas": 26,
-            "until": T("2026-12-25 15:00"),
-        }
-        return pd.DataFrame([row])
+        storm = {"tz": "America/New_York", "event": "Winter Storm Warning", "why": "snow", "areas": 26}
+        times = {"begins": T("2026-12-24 22:00"), "until": T("2026-12-25 15:00")}
+        return pd.DataFrame([{"state": "MI", **storm, **times}])
 
     def alerts(self):
-        return self.alerts_by_state().rename(columns={"state": "states"}).assign(iso="miso")
+        return pd.DataFrame([{"iso": "miso", "event": "Winter Storm Warning", "states": "MI"}])
 
     # ── Projects and places ───────────────────────────────────────────────
 

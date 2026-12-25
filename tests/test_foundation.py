@@ -14,7 +14,8 @@ from gridpulse._cache import Cache
 from gridpulse._http import USER_AGENT, RetryClient, SourceError
 from gridpulse._time import age_text, clock, iso_z, to_utc
 from gridpulse._together import INNER, SECONDS, together
-from gridpulse.regions import CITIES, MAIN, MARKETS, REGIONS, demand_level, region_key
+from gridpulse.regions import CITIES, EVERYWHERE, MAIN, MARKETS, REGIONS, demand_level, region_key
+from gridpulse.states import STATE_NAMES
 
 # ── Requests ─────────────────────────────────────────────────────────────────
 
@@ -219,7 +220,8 @@ def test_the_table_of_regions_is_complete():
         "southeast",
         "florida",
     }
-    assert all(25 < city.lat < 48 and -123 < city.lon < -71 for city in cities)
+    assert all(25 < city.lat < 48 and -123 < city.lon < -71 and city.state in STATE_NAMES for city in cities)
+    assert {city.name for city in cities if city.apart} == {"Los Angeles", "Portland", "Seattle", "Spokane"}
     assert all(REGIONS[key].place and REGIONS[key].states and REGIONS[key].city for key in MAIN)
     assert "Chicago" in {city.name for city in REGIONS["pjm"].cities}  # not in MISO, although it is in the Midwest
 
@@ -229,6 +231,14 @@ def test_the_table_of_regions_is_complete():
 )
 def test_what_people_write_is_understood(said, key):
     assert region_key(said) == key
+
+
+def test_the_names_on_the_page_and_eias_codes_are_understood():
+    """The tools answered with "APS" and "Duke FL", and refused both as a question."""
+    for key, region in EVERYWHERE.items():
+        for name in (region.label, region.eia, region.name, region.eia.lower(), region.label.upper()):
+            assert region_key(name) == key, name
+    assert region_key("Southern Company") == "soco"  # the table says "Southern Company (AL, GA, MS)"
 
 
 def test_an_unknown_region_gets_a_helpful_answer():

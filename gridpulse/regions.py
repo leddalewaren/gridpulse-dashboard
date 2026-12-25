@@ -13,9 +13,11 @@ from dataclasses import dataclass, replace
 @dataclass(frozen=True)
 class City:
     name: str
+    state: str
     lat: float
     lon: float
-    tz: str = ""  # only where the clock differs from the region's
+    tz: str  # the clock people there use
+    apart: bool = False  # its utility runs a grid area of its own, so the region's demand leaves the city out
 
 
 @dataclass(frozen=True)
@@ -94,27 +96,37 @@ _PLACES = {
 # leaving them out made the error of the total a sixth larger.
 # fmt: off
 _CITIES = {
-    "caiso": (("Los Angeles", 34.05, -118.24), ("Riverside", 33.95, -117.40), ("San Diego", 32.72, -117.16),
-              ("San Jose", 37.34, -121.89), ("Fresno", 36.74, -119.79)),
-    "ercot": (("Dallas", 32.78, -96.80), ("Houston", 29.76, -95.37), ("San Antonio", 29.42, -98.49),
-              ("Austin", 30.27, -97.74), ("Midland", 32.00, -102.08)),
-    "miso": (("St. Louis", 38.63, -90.20), ("Minneapolis", 44.98, -93.27), ("Detroit", 42.33, -83.05, _EAST),
-             ("Indianapolis", 39.77, -86.16, _EAST), ("New Orleans", 29.95, -90.07)),
-    "pjm": (("Philadelphia", 39.95, -75.17), ("Chicago", 41.88, -87.63, _CENTRAL), ("Washington", 38.91, -77.04),
-            ("Columbus", 39.96, -83.00), ("Richmond", 37.54, -77.44)),
-    "nyiso": (("New York City", 40.71, -74.01), ("Albany", 42.65, -73.76), ("Buffalo", 42.89, -78.88)),
-    "isone": (("Boston", 42.36, -71.06), ("Hartford", 41.77, -72.67)),
-    "spp": (("Kansas City", 39.10, -94.58), ("Oklahoma City", 35.47, -97.52), ("Omaha", 41.26, -95.93),
-            ("Wichita", 37.69, -97.34)),
-    "bpa": (("Portland", 45.52, -122.68), ("Seattle", 47.61, -122.33), ("Spokane", 47.66, -117.43)),
-    "southeast": (("Atlanta", 33.75, -84.39), ("Birmingham", 33.52, -86.80, _CENTRAL),
-                  ("Nashville", 36.16, -86.78, _CENTRAL), ("Charlotte", 35.23, -80.84),
-                  ("Memphis", 35.15, -90.05, _CENTRAL), ("Raleigh", 35.78, -78.64)),
-    "florida": (("Miami", 25.76, -80.19), ("Orlando", 28.54, -81.38), ("Tampa", 27.95, -82.46),
-                ("Jacksonville", 30.33, -81.66)),
+    "caiso": (("Los Angeles", "CA", 34.05, -118.24), ("Riverside", "CA", 33.95, -117.40),
+              ("San Diego", "CA", 32.72, -117.16), ("San Jose", "CA", 37.34, -121.89),
+              ("Fresno", "CA", 36.74, -119.79)),
+    "ercot": (("Dallas", "TX", 32.78, -96.80), ("Houston", "TX", 29.76, -95.37), ("San Antonio", "TX", 29.42, -98.49),
+              ("Austin", "TX", 30.27, -97.74), ("Midland", "TX", 32.00, -102.08)),
+    "miso": (("St. Louis", "MO", 38.63, -90.20), ("Minneapolis", "MN", 44.98, -93.27),
+             ("Detroit", "MI", 42.33, -83.05, _EAST), ("Indianapolis", "IN", 39.77, -86.16, _EAST),
+             ("New Orleans", "LA", 29.95, -90.07)),
+    "pjm": (("Philadelphia", "PA", 39.95, -75.17), ("Chicago", "IL", 41.88, -87.63, _CENTRAL),
+            ("Washington", "DC", 38.91, -77.04), ("Columbus", "OH", 39.96, -83.00), ("Richmond", "VA", 37.54, -77.44)),
+    "nyiso": (("New York City", "NY", 40.71, -74.01), ("Albany", "NY", 42.65, -73.76),
+              ("Buffalo", "NY", 42.89, -78.88)),
+    "isone": (("Boston", "MA", 42.36, -71.06), ("Hartford", "CT", 41.77, -72.67)),
+    "spp": (("Kansas City", "MO", 39.10, -94.58), ("Oklahoma City", "OK", 35.47, -97.52),
+            ("Omaha", "NE", 41.26, -95.93), ("Wichita", "KS", 37.69, -97.34)),
+    "bpa": (("Portland", "OR", 45.52, -122.68), ("Seattle", "WA", 47.61, -122.33), ("Spokane", "WA", 47.66, -117.43)),
+    "southeast": (("Atlanta", "GA", 33.75, -84.39), ("Birmingham", "AL", 33.52, -86.80, _CENTRAL),
+                  ("Nashville", "TN", 36.16, -86.78, _CENTRAL), ("Charlotte", "NC", 35.23, -80.84),
+                  ("Memphis", "TN", 35.15, -90.05, _CENTRAL), ("Raleigh", "NC", 35.78, -78.64)),
+    "florida": (("Miami", "FL", 25.76, -80.19), ("Orlando", "FL", 28.54, -81.38), ("Tampa", "FL", 27.95, -82.46),
+                ("Jacksonville", "FL", 30.33, -81.66)),
 }
 # fmt: on
-CITIES: dict[str, tuple[City, ...]] = {key: tuple(City(*city) for city in cities) for key, cities in _CITIES.items()}
+# The utilities of these cities run grid areas of their own, which EIA lists next to CAISO and Bonneville
+_APART = ("Los Angeles", "Portland", "Seattle", "Spokane")
+CITIES: dict[str, tuple[City, ...]] = {}
+for _key, _cities in _CITIES.items():
+    _tz = REGIONS[_key].tz if _key in REGIONS else _EAST
+    CITIES[_key] = tuple(
+        City(name, state, lat, lon, *(own_tz or [_tz]), name in _APART) for name, state, lat, lon, *own_tz in _cities
+    )
 for _key, _states in _STATES.items():
     REGIONS[_key] = replace(REGIONS[_key], place=_PLACES[_key], cities=CITIES[_key], states=tuple(_states.split()))
 
@@ -125,8 +137,9 @@ EVERYWHERE: dict[str, Region] = {**REGIONS, LOWER_48.key: LOWER_48}
 MAIN = tuple(k for k, r in REGIONS.items() if r.cities)  # the eight on the page's cards
 MARKETS = tuple(k for k in MAIN if k != "bpa")  # the seven with market prices
 
+# What people call the regions. The names the tools and the page show, and EIA's codes, come from the table above
 _ALIASES = {
-    "iso-ne": "isone",
+    **{name.lower(): key for key, r in EVERYWHERE.items() for name in (r.label, r.eia, r.name, r.name.split(" (")[0])},
     "iso ne": "isone",
     "neiso": "isone",
     "new england": "isone",
@@ -138,7 +151,6 @@ _ALIASES = {
     "u.s.": "us48",
     "usa": "us48",
     "total": "us48",
-    "lower 48": "us48",
     "national": "us48",
 }
 
@@ -148,7 +160,7 @@ class BadQuestion(ValueError):
 
 
 def region_key(text: str | None, default: str = "all") -> str:
-    """Turn what a person or the agent wrote ("PJM", "ISO-NE", None) into a region key or "all"."""
+    """Turn what a person or the agent wrote ("PJM", "Duke FL", "ERCO", None) into a region key or "all"."""
     word = (text or default).strip().lower()
     word = _ALIASES.get(word, word)
     if word in ("all", "") or word in EVERYWHERE:
