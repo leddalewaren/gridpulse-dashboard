@@ -123,6 +123,7 @@ class Figure:
     cell: Cell | None = None  # its place in a table
     factor: float = 1  # what one of its own units is in the unit of its kind
     energy: bool = False  # MWh and not MW
+    sentence: str = ""  # or the row of the table
 
 
 def _sentence(text: str, start: int, end: int) -> str:
@@ -224,11 +225,12 @@ def find_figures(answer: str) -> list[Figure]:
             value = -value
         if kind == "celsius":
             kind, value, slack = "temperature", value * 9 / 5 + 32, slack * 9 / 5
-        if _EXAMPLE.search(_sentence(text, match.start(), item["end"])):
+        sentence = _sentence(text, match.start(), item["end"])
+        if _EXAMPLE.search(sentence):
             continue
         written = text[match.start() : item["end"]].strip(" ,")
         energy = written.lower().endswith(("wh", "hour", "hours")) or bool(cell and cell.energy)
-        figures.append(Figure(written, value, kind, slack, match.start(), cell, scale * factor, energy))
+        figures.append(Figure(written, value, kind, slack, match.start(), cell, scale * factor, energy, sentence))
     return figures
 
 
@@ -259,6 +261,7 @@ class Facts:
     def __init__(self, results: list[str]):
         self.values: dict[str, set[float]] = {}
         self.columns: list[tuple[str, list[float]]] = []
+        self.cities: dict[str, set[float]] = {}  # temperatures by city
         for result in results:
             try:
                 self._read(json.loads(result), "")
@@ -267,6 +270,8 @@ class Facts:
 
     def _read(self, data, field: str) -> None:
         if isinstance(data, dict):
+            if isinstance(data.get("city"), str):
+                self.cities.setdefault(data["city"].partition(",")[0], set()).update(_temperatures(data))
             for name, value in data.items():
                 # {"Solar": 120} under "by_fuel_mw" takes its meaning from the outer name
                 self._read(value, name if _kind_of(name)[0] != "any" or not field else f"{name}_{field}")
@@ -289,7 +294,10 @@ class Facts:
 
     def hold(self, figure: Figure) -> bool:
         """True if a returned number is this figure, allowing for rounding and a dropped minus sign."""
-        if figure.kind == "any":
+        here = [found for city, found in self.cities.items() if re.search(rf"\b{re.escape(city)}\b", figure.sentence)]
+        if figure.kind == "temperature" and here:  # with 42 cities, some other one has almost any temperature
+            candidates, scales = set().union(*here), (1,)
+        elif figure.kind == "any":
             candidates = [value for values in self.values.values() for value in values]
             scales = (1, 1000)  # a table column headed "GW" can hide the unit
         else:
@@ -321,6 +329,17 @@ class Facts:
                 if by_chance < 0.02 and any(abs(abs(figure.value) - gap) < figure.slack for gap in gaps):
                     return True
         return False
+
+
+def _temperatures(data: dict) -> set[float]:
+    """Every temperature in the result for one city, such as now and tonight's lowest."""
+    found = set()
+    for name, value in data.items():
+        if isinstance(value, dict):
+            found |= _temperatures(value)
+        elif _is_number(value) and _kind_of(name)[0] == "temperature":
+            found.add(value)
+    return found
 
 
 def _is_number(value) -> bool:

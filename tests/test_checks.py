@@ -307,3 +307,15 @@ def test_an_easier_version_of_an_answer_may_round():
     easier = check("Texas uses about 59 gigawatts, and a megawatt-hour costs about $22.", [], before)
     assert easier["unsourced"] == [] and easier["repeated"] == ["59 gigawatts", "$22"]
     assert check("Texas uses 59.4 gigawatts.", [], before)["unsourced"] == ["59.4 gigawatts"]
+
+
+def test_a_temperature_has_to_be_the_one_of_the_city_it_stands_next_to():
+    cities = [
+        {"city": "Houston, TX", "temperature_f": 33.9, "tonight": {"low_f": 29.5}},
+        {"city": "Miami, FL", "temperature_f": 57.7},
+    ]
+    data = [json.dumps({"cities": cities})]
+    right = "Houston has 33.9°F, and 29.5°F tonight. Miami is at 57.7°F, 23.8 degrees warmer than Houston."
+    assert check(right, data)["unsourced"] == []
+    assert check("In Houston it's 57.7°F.", data)["unsourced"] == ["57.7°F"]
+    assert check("The warmest of the cities has 57.7°F.", data)["unsourced"] == []
