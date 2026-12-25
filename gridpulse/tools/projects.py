@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from typing import TYPE_CHECKING
 
 import pandas as pd
@@ -224,15 +225,19 @@ def projects(gp: GridPulse, tech=None, iso=None, min_mw=0, state=None, status=No
     key = region_key(iso)
     key = "all" if key == "us48" else key
     asked = {"tech": tech, "min_mw": float(min_mw or 0), "state": state}
-    parts = {}
-    for name, part in (
-        ("asked_to_connect", lambda: _requests(gp, key, status, asked)),
-        ("planned_or_being_built", lambda: _plants(gp, key, asked)),
-    ):
+    jobs = {
+        "asked_to_connect": lambda: _requests(gp, key, status, asked),
+        "planned_or_being_built": lambda: _plants(gp, key, asked),
+    }
+
+    def answer(job) -> dict:
         try:
-            parts[name] = part()
+            return job()
         except RuntimeError as error:  # one source fails, and the other still has its answer
-            parts[name] = {"problem": str(error)}
+            return {"problem": str(error)}
+
+    with ThreadPoolExecutor(len(jobs)) as pool:  # both at once, because each can take 40 seconds when it's silent
+        parts = dict(zip(jobs, pool.map(answer, jobs.values()), strict=True))
     if all("problem" in part for part in parts.values()):
         return {"error": ". ".join(part["problem"] for part in parts.values())}
     question = {"iso": key, "status": status, **asked}
