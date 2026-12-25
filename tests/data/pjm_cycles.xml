@@ -1,0 +1,171 @@
+﻿<?xml version="1.0" encoding="UTF-8"?>
+<Projects>
+  <Project>
+    <ProjectNumber>AH1-563</ProjectNumber>
+    <Cycle>TC2</Cycle>
+    <Stage>Decision Point 2</Stage>
+    <Name>Aurora E.C. 138kV</Name>
+    <CommercialName>Aurora Battery Storage II</CommercialName>
+    <State>IL</State>
+    <County>Not Specified</County>
+    <Status>Withdrawn</Status>
+    <ProjectType>Generation Interconnection</ProjectType>
+    <TransmissionOwner>ComEd</TransmissionOwner>
+    <MWO>1206.0</MWO>
+    <MWEnergy>150.0</MWEnergy>
+    <MWCapacity>150.0</MWCapacity>
+    <MWInService>0.0</MWInService>
+    <Fuel>Natural Gas,Storage,Hybrid</Fuel>
+    <SubmittedDate>9/11/2021</SubmittedDate>
+    <RequestedInServiceDate>6/1/2029</RequestedInServiceDate>
+    <CommercialOperationMilestone></CommercialOperationMilestone>
+    <TSRMW></TSRMW>
+  </Project>
+  <Project>
+    <ProjectNumber>AG1-460</ProjectNumber>
+    <Cycle>TC1</Cycle>
+    <Stage>FINAL AGREEMENT</Stage>
+    <Name>Kincaid-Pana 345 kV</Name>
+    <CommercialName>Black Diamond Solar</CommercialName>
+    <State>IL</State>
+    <County>Christian</County>
+    <Status>EP</Status>
+    <ProjectType>Generation Interconnection</ProjectType>
+    <TransmissionOwner>ComEd</TransmissionOwner>
+    <MWO>329.0</MWO>
+    <MWEnergy>30.0</MWEnergy>
+    <MWCapacity>12.0</MWCapacity>
+    <MWInService></MWInService>
+    <Fuel>Storage</Fuel>
+    <SubmittedDate>9/30/2020</SubmittedDate>
+    <RequestedInServiceDate>12/15/2030</RequestedInServiceDate>
+    <CommercialOperationMilestone>12/15/2030</CommercialOperationMilestone>
+    <TSRMW></TSRMW>
+  </Project>
+  <Project>
+    <ProjectNumber>AG2-660</ProjectNumber>
+    <Cycle>TC2</Cycle>
+    <Stage>Phase 3</Stage>
+    <Name>Nelson-Electric Junction 345 kV</Name>
+    <CommercialName>Steward Creek Solar</CommercialName>
+    <State>IL</State>
+    <County>Lee</County>
+    <Status>Active</Status>
+    <ProjectType>Generation Interconnection</ProjectType>
+    <TransmissionOwner>ComEd</TransmissionOwner>
+    <MWO>600.0</MWO>
+    <MWEnergy>0.0</MWEnergy>
+    <MWCapacity>20.0</MWCapacity>
+    <MWInService>0.0</MWInService>
+    <Fuel>Storage</Fuel>
+    <SubmittedDate>3/31/2021</SubmittedDate>
+    <RequestedInServiceDate>10/31/2029</RequestedInServiceDate>
+    <CommercialOperationMilestone></CommercialOperationMilestone>
+    <TSRMW></TSRMW>
+  </Project>
+  <Project>
+    <ProjectNumber>AG2-014</ProjectNumber>
+    <Cycle>TC2</Cycle>
+    <Stage>Phase 3</Stage>
+    <Name>Meadow Lake 345 kV</Name>
+    <CommercialName></CommercialName>
+    <State>IN</State>
+    <County>White</County>
+    <Status>Active</Status>
+    <ProjectType>Generation Interconnection</ProjectType>
+    <TransmissionOwner>AEP</TransmissionOwner>
+    <MWO>50.0</MWO>
+    <MWEnergy>50.0</MWEnergy>
+    <MWCapacity>20.0</MWCapacity>
+    <MWInService>0.0</MWInService>
+    <Fuel>Storage</Fuel>
+    <SubmittedDate>10/19/2020</SubmittedDate>
+    <RequestedInServiceDate>4/1/2029</RequestedInServiceDate>
+    <CommercialOperationMilestone></CommercialOperationMilestone>
+    <TSRMW></TSRMW>
+  </Project>
+  <Project>
+    <ProjectNumber>AF2-126</ProjectNumber>
+    <Cycle>TC1</Cycle>
+    <Stage>FINAL AGREEMENT</Stage>
+    <Name>Weston 69 kV II</Name>
+    <CommercialName>Juliet Energy</CommercialName>
+    <State>OH</State>
+    <County>Wood</County>
+    <Status>UC-ISP</Status>
+    <ProjectType>Generation Interconnection</ProjectType>
+    <TransmissionOwner>ATSI</TransmissionOwner>
+    <MWO>62.0</MWO>
+    <MWEnergy>12.0</MWEnergy>
+    <MWCapacity>8.0</MWCapacity>
+    <MWInService>12.0</MWInService>
+    <Fuel>Solar</Fuel>
+    <SubmittedDate>2/28/2020</SubmittedDate>
+    <RequestedInServiceDate>6/1/2028</RequestedInServiceDate>
+    <CommercialOperationMilestone>6/1/2028</CommercialOperationMilestone>
+    <TSRMW></TSRMW>
+  </Project>
+  <Project>
+    <ProjectNumber>C01-1390</ProjectNumber>
+    <Cycle>C01</Cycle>
+    <Stage>Phase 1</Stage>
+    <Name>Joshua Falls 765 kV</Name>
+    <CommercialName></CommercialName>
+    <State>VA</State>
+    <County>Campbell</County>
+    <Status>Active</Status>
+    <ProjectType>Generation Interconnection</ProjectType>
+    <TransmissionOwner>AEP</TransmissionOwner>
+    <MWO>2300.0</MWO>
+    <MWEnergy>2300.0</MWEnergy>
+    <MWCapacity>2300.0</MWCapacity>
+    <MWInService>0.0</MWInService>
+    <Fuel>Nuclear</Fuel>
+    <SubmittedDate>4/23/2026</SubmittedDate>
+    <RequestedInServiceDate>6/1/2033</RequestedInServiceDate>
+    <CommercialOperationMilestone></CommercialOperationMilestone>
+    <TSRMW></TSRMW>
+  </Project>
+  <Project>
+    <ProjectNumber>C01-2089</ProjectNumber>
+    <Cycle>C01</Cycle>
+    <Stage>Phase 1</Stage>
+    <Name>Carson - Rawlings 500kV</Name>
+    <CommercialName></CommercialName>
+    <State>VA</State>
+    <County>Dinwiddie</County>
+    <Status>Active</Status>
+    <ProjectType>Generation Interconnection</ProjectType>
+    <TransmissionOwner>Dominion</TransmissionOwner>
+    <MWO>436.1</MWO>
+    <MWEnergy>436.1</MWEnergy>
+    <MWCapacity>436.1</MWCapacity>
+    <MWInService>0.0</MWInService>
+    <Fuel>Solar,Storage,Hybrid</Fuel>
+    <SubmittedDate>4/27/2026</SubmittedDate>
+    <RequestedInServiceDate>10/1/2031</RequestedInServiceDate>
+    <CommercialOperationMilestone></CommercialOperationMilestone>
+    <TSRMW></TSRMW>
+  </Project>
+  <Project>
+    <ProjectNumber>C01-2241</ProjectNumber>
+    <Cycle>C01</Cycle>
+    <Stage>Phase 1</Stage>
+    <Name>Erie West 345 kV</Name>
+    <CommercialName></CommercialName>
+    <State>PA</State>
+    <County>Erie</County>
+    <Status>Active</Status>
+    <ProjectType>Merchant Transmission</ProjectType>
+    <TransmissionOwner>PENELEC</TransmissionOwner>
+    <MWO>1133.0</MWO>
+    <MWEnergy>0.0</MWEnergy>
+    <MWCapacity>1100.0</MWCapacity>
+    <MWInService>0.0</MWInService>
+    <Fuel></Fuel>
+    <SubmittedDate>4/27/2026</SubmittedDate>
+    <RequestedInServiceDate>12/1/2031</RequestedInServiceDate>
+    <CommercialOperationMilestone></CommercialOperationMilestone>
+    <TSRMW></TSRMW>
+  </Project>
+</Projects>

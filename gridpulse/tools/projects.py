@@ -19,10 +19,10 @@ DEFINITIONS = [
     {
         "name": "get_interconnection_queue",
         "description": (
-            "New power plants, in two separate parts. 'asked_to_connect': projects in the public queues of miso, "
-            "caiso, spp, nyiso, ercot and isone, with totals by status, technology, planned year and state, and the "
+            "New power plants, in two separate parts. 'asked_to_connect': projects in the public queues of the seven "
+            "markets, with totals by status, technology, planned year and state, and the "
             "largest ones. Most of these are never built. 'planned_or_being_built': plants that companies have "
-            "reported to EIA, for every state and region, also PJM, with totals by stage and the largest ones under "
+            "reported to EIA, for every state and region, with totals by stage and the largest ones under "
             "construction. Use it for what is being built in a place, how much has a signed agreement or what is due "
             "in a year. A plant can be in both parts, so never add them up. It says nothing about plants that run "
             "today or about outages."
@@ -37,6 +37,7 @@ DEFINITIONS = [
                 },
                 "iso": {"type": "string", "description": "One region, or leave out for all"},
                 "state": {"type": "string", "description": "One state, such as Nevada or NV"},
+                "county": {"type": "string", "description": "One county, such as Finney. Give its state, too"},
                 "status": {
                     "type": "string",
                     "description": "Only for asked_to_connect: 'agreement signed' (also those on hold or under "
@@ -98,6 +99,7 @@ def _requests(gp: GridPulse, key: str, status: str | None, asked: dict) -> dict:
                         "technology": row["technology"],
                         "capacity_mw": rounded(row["capacity_mw"], 1),
                         "state": row["state"] or None,
+                        "county": row["county"] or None,
                         "status": row["status"],
                         "operators_own_word": row["operator_status"] or None,
                         "planned_online": _month(row["online_date"]),
@@ -111,7 +113,7 @@ def _requests(gp: GridPulse, key: str, status: str | None, asked: dict) -> dict:
             "projects": len(unclear),
             "gw": _gw(unclear["capacity_mw"].sum()),
             "regions": [REGIONS[region].label for region in unclear["iso"].unique()],
-            "why": "Their list leaves out the state, technology or status, so they may belong here too.",
+            "why": "Their list leaves out the state, county, technology or status, so they may belong here too.",
         }
     result["lists_searched"] = [
         {"region": REGIONS[c["iso"]].label, **{k: c.get(k) for k in ("projects", "as_of", "problem") if c.get(k)}}
@@ -136,9 +138,9 @@ def _queue_notes(gp: GridPulse, key: str, regions: set[str], asked: dict, result
                 f"A large part of {STATE_NAMES[code]} is served by {' and '.join(without) or 'utilities'}, whose "
                 "requests are in none of these lists."
             )
-    if key not in ("miso", "nyiso"):
+    if key not in ("miso", "nyiso", "pjm"):
         notes.append(
-            "Only MISO and NYISO say of every project whether it is under construction. For the others see "
+            "Only MISO, NYISO and PJM say of every project whether it is under construction. For the others see "
             "planned_or_being_built."
         )
     if any("partly running" in row["status"] for row in result.get("by_status", [])):
@@ -152,8 +154,10 @@ def _queue_notes(gp: GridPulse, key: str, regions: set[str], asked: dict, result
             notes.append(
                 f"{REGIONS[region].label} lists every project with one technology, so none shows up as hybrid."
             )
+    if asked["county"] and "spp" in regions:
+        notes.append("SPP names the nearest town for some projects, and not the county.")
     if "wind" in (asked["tech"] or "").lower():
-        notes.append("Only NYISO marks offshore wind. In ISO-NE and CAISO it is under Wind.")
+        notes.append("Only NYISO and PJM mark offshore wind. In ISO-NE and CAISO it is under Wind.")
     if "miso" in regions:
         notes.append(
             "MISO leaves out most states. Where the line owner and the county tell the state it is filled in, which is "
@@ -221,10 +225,10 @@ def _plants(gp: GridPulse, key: str, asked: dict) -> dict:
     }
 
 
-def projects(gp: GridPulse, tech=None, iso=None, min_mw=0, state=None, status=None) -> dict:
+def projects(gp: GridPulse, tech=None, iso=None, min_mw=0, state=None, status=None, county=None) -> dict:
     key = region_key(iso)
     key = "all" if key == "us48" else key
-    asked = {"tech": tech, "min_mw": float(min_mw or 0), "state": state}
+    asked = {"tech": tech, "min_mw": float(min_mw or 0), "state": state, "county": county}
     jobs = {
         "asked_to_connect": lambda: _requests(gp, key, status, asked),
         "planned_or_being_built": lambda: _plants(gp, key, asked),

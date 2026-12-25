@@ -1,6 +1,6 @@
 """Projects that have asked to connect to the grid, and power plants that are planned.
 
-`summary` reads the public interconnection queues of six grid operators. Each one uses its own columns and
+`summary` reads the public interconnection queues of all seven grid markets. Each one uses its own columns and
 codes, so every list has a small reader below that turns it into the same table. Most projects in a queue
 are withdrawn before they are built.
 
@@ -15,6 +15,7 @@ import html
 import io
 import logging
 import re
+import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor
 
 import openpyxl  # noqa: F401  pandas loads it on first use, which breaks when two threads do that at once
@@ -49,7 +50,10 @@ URLS = {
     "spp": "https://opsportal.spp.org/Studies/GenerateActiveCSV",
     "nyiso": "https://www.nyiso.com/documents/20142/1407078/NYISO-Interconnection-Queue.xlsx",
     "isone": "https://irtt.iso-ne.com/reports/external",
+    "pjm": "https://www.pjm.com/pjmfiles/media/planning/queues-data/PlanningQueues.xml",
 }
+# What the button "Full Export" does on pjm.com/planning/m/cycle-service-request-status
+PJM_CYCLES = "https://www.pjm.com/m/ProjectTransition/GenerateXMLTransitionProjectsAll"
 ERCOT_FILE = "https://www.ercot.com/misdownload/servlets/mirDownload"
 EIA_PAGE = "https://www.eia.gov/electricity/data/eia860m/"
 
@@ -64,10 +68,7 @@ STATUSES = (
     "Not stated",
 )
 
-NO_LIST = {
-    "pjm": "PJM shows its queue on pjm.com but offers no file that a program can download, so it is not included",
-    "bpa": "Bonneville's queue is not included",
-}
+NO_LIST = {"bpa": "Bonneville's queue is not included"}
 
 _lists_cache = Cache(ttl=6 * 3600, keep=3 * 86400, retry=300)
 _planned_cache = Cache(ttl=24 * 3600, keep=30 * 86400, retry=300)
@@ -78,7 +79,7 @@ _planned_cache = Cache(ttl=24 * 3600, keep=30 * 86400, retry=300)
 _KINDS = (
     ("Solar", r"solar|photovoltaic|\b(s|sun|sol|pv)\b"),
     ("Wind", r"(?<!offshore )wind|\b(w|wnd|win|wt)\b"),
-    ("Offshore Wind", r"offshore wind|\bosw\b"),  # only New York and EIA mark it
+    ("Offshore Wind", r"offshore wind|\bosw\b"),  # only New York, PJM and EIA mark it
     ("Hydro", r"hydro(?!gen)|water|\b(h|ps|wat)\b"),
     ("Nuclear", r"nuclear|\b(nu|nuc)\b"),
     ("Gas", r"gas|combined cycle|combustion|\b(ng|cc|cs|ct|ctg|rice|d)\b"),
@@ -157,6 +158,7 @@ def _fits(
     min_mw: float = 0,
     status: str | None = None,
     state: str | None = None,
+    county: str | None = None,
 ) -> pd.Series:
     """Which rows answer a question: true, false, or missing where the list doesn't say enough to tell."""
     fits = pd.Series(True, index=df.index, dtype="boolean")
@@ -174,6 +176,9 @@ def _fits(
         here = df["state"] == state_code(state)
         possible = df["iso"].isin(df["iso"][here])  # a list that names no project in Nevada doesn't hide one either
         fits &= here.astype("boolean").mask((df["state"] == "") & possible)
+    if county:
+        name = re.sub(r"\s+(county|parish)$", "", county.strip(), flags=re.IGNORECASE)
+        fits &= df["county"].str.contains(name, case=False, regex=False).astype("boolean").mask(df["county"] == "")
     return fits
 
 
@@ -253,6 +258,7 @@ class QueueClient:
             "spp": self._spp,
             "nyiso": self._nyiso,
             "isone": self._isone,
+            "pjm": self._pjm,
         }
 
     def _get(self, key: str, url: str | None = None, **kwargs):
@@ -458,6 +464,64 @@ class QueueClient:
             }
         ), _today("isone")
 
+    def _pjm(self):
+        """
+        PJM has two lists, that of its old process and that of the cycles which have replaced it since 2023. A project
+        that moved to a cycle is in both, and only the second one is kept up to date.
+        """
+        # The site takes 19 seconds to compress the 23 MB of the first list, and one to send them as they are
+        answers = (
+            self._get("pjm", headers={"Accept-Encoding": "identity"}),
+            self._http["pjm"].post(PJM_CYCLES, data={"jsonModel": "{}"}),
+        )
+        old, new = (
+            pd.DataFrame([{cell.tag: cell.text for cell in project} for project in ET.fromstring(answer.content)])
+            for answer in answers
+        )
+        both = "ProjectNumber Name CommercialName State County Status MWEnergy ProjectType Fuel SubmittedDate".split()
+        both.append("CommercialOperationMilestone")
+        old = old[[*both, "ProjectedInServiceDate"]].rename(columns={"ProjectedInServiceDate": "asked"})
+        new = new[[*both, "RequestedInServiceDate", "Stage"]].rename(columns={"RequestedInServiceDate": "asked"})
+        moved = old["ProjectNumber"].str.contains("moved to", na=False) | old["ProjectNumber"].isin(
+            new["ProjectNumber"]
+        )
+        df = pd.concat([old[~moved], new], ignore_index=True)
+        df = df[df["ProjectType"] == "Generation Interconnection"]  # and not a power line or a right to use one
+        in_words = {
+            "EP": "Engineering and Procurement",
+            "UC": "Under Construction",
+            "UC-ISP": "Partially in Service - Under Construction",
+        }
+        own = _words(df["Status"]).replace(in_words)
+        # The others run already, have given up, or are about to ("Pending Termination")
+        status = own.map(
+            {
+                "Active": "Waiting or in study",
+                "Engineering and Procurement": "Agreement signed",
+                "Suspended": "Agreement signed, on hold",
+                "Under Construction": "Agreement signed, under construction",
+                "Partially in Service - Under Construction": "Agreement signed, partly running",
+            }
+        )
+        stage = _words(df["Stage"], title=True)
+        status = status.mask((own == "Active") & (stage == "Final Agreement"), "Study done, no agreement yet")
+        name, number = _words(df["CommercialName"]), _words(df["ProjectNumber"])
+        given = lambda column: _words(df[column]).replace("Not Specified", "")
+        out = pd.DataFrame(
+            {
+                "project": (name + " (" + number + ")").where(name != "", _join(number, _words(df["Name"]), " at ")),
+                "technology": given("Fuel").map(technology),
+                "capacity_mw": df["MWEnergy"],  # 0 for a plant that asks for a capacity right only
+                "state": df["State"],
+                "county": given("County"),
+                "status": status,
+                "operator_status": _join(own, stage, ", "),
+                "queue_date": _date(df["SubmittedDate"]),
+                "online_date": _date(df["CommercialOperationMilestone"].fillna(df["asked"])),  # agreed on, or asked for
+            }
+        )
+        return out.dropna(subset=["status"]), _today("pjm")
+
     def _read(self, key: str) -> tuple[pd.DataFrame, pd.Timestamp]:
         """One operator's list in the shared shape. Projects without a published size are left out."""
 
@@ -502,13 +566,14 @@ class QueueClient:
         status: str | None = None,
         state: str | None = None,
         unclear: bool = False,
+        county: str | None = None,
     ) -> pd.DataFrame:
         """Projects in the queues, largest first. Columns: see COLUMNS.
 
         `tech`: solar, wind, battery, gas, nuclear, hydro, ... "solar" also finds solar with batteries, and
         "hybrid" finds every project that combines two kinds.
         `status`: a part of one of the STATUSES. "agreement signed" also finds what is on hold or under construction.
-        `state`: a name or two letters.
+        `state`: a name or two letters. `county`: a part of its name. Some lists name the nearest town instead.
         `unclear`: instead the projects of which the list doesn't say enough to tell whether they belong here.
         """
         key = region_key(iso)
@@ -521,7 +586,7 @@ class QueueClient:
             raise BadQuestion(reason)
         else:
             df = self._read(key)[0]
-        fits = _fits(df, tech, min_mw, status, state)
+        fits = _fits(df, tech, min_mw, status, state, county)
         df = df[fits.isna() if unclear else fits.fillna(False)]
         return df.sort_values(["capacity_mw", "project"], ascending=[False, True]).reset_index(drop=True)
 
@@ -533,7 +598,7 @@ class QueueClient:
                 out.append({"iso": key, "projects": 0, "as_of": None, "problem": str(result)})
             else:
                 out.append({"iso": key, "projects": len(result[0]), "as_of": f"{result[1]:%Y-%m-%d}", "problem": None})
-        return out + [{"iso": "pjm", "projects": 0, "as_of": None, "problem": NO_LIST["pjm"]}]
+        return out
 
     @staticmethod
     def stats(df: pd.DataFrame) -> dict:
@@ -569,7 +634,12 @@ class QueueClient:
     # ── EIA's list of planned power plants ────────────────────────────────
 
     def planned(
-        self, iso: str | None = "all", tech: str | None = None, min_mw: float = 0, state: str | None = None
+        self,
+        iso: str | None = "all",
+        tech: str | None = None,
+        min_mw: float = 0,
+        state: str | None = None,
+        county: str | None = None,
     ) -> pd.DataFrame:
         """
         Power plants of 1 MW and more that are planned or being built, from EIA Form 860M, largest first. A plant has a
@@ -583,7 +653,8 @@ class QueueClient:
         df, key = _planned_cache.get("860m", readable("EIA's list of planned plants", self._planned)), region_key(iso)
         if (tech or "").strip().lower() == "hybrid":
             df, tech = df[df.groupby("plant")["technology"].transform("nunique") > 1], None
-        df = df[_fits(df.assign(capacity_mw=df["plant_mw"]), tech, min_mw, state=state).fillna(False)]
+        fits = _fits(df.assign(capacity_mw=df["plant_mw"]), tech, min_mw, state=state, county=county)
+        df = df[fits.fillna(False)]
         return (df if key == "all" else df[df["iso"] == key]).reset_index(drop=True)
 
     def _planned(self) -> pd.DataFrame:

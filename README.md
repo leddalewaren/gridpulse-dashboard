@@ -48,7 +48,7 @@ The page is open to your own computer only. `gridpulse serve --host 0.0.0.0` ope
 | Generation | the operators' own feeds, for the hours before too, except that the Midwest's are from EIA. EIA for the Mid-Atlantic (PJM) and the utilities | minutes, or a day from EIA |
 | Prices | the operators' own feeds | minutes. PJM publishes a day later |
 | Day-ahead prices, which only the agent has | the operators' own files, without PJM | settled the day before, for each hour of today and, from about noon, of tomorrow |
-| Projects waiting to connect | six operators' public queue lists | days to a month |
+| Projects waiting to connect | the seven markets' public queue lists | days to a month |
 | Planned plants, retail prices, gas | EIA | days to two months |
 | Weather and warnings | Open-Meteo and the National Weather Service. Tonight and tomorrow come from the Service's blend of models | minutes |
 
@@ -99,7 +99,7 @@ After each answer, code compares the figures in it with the tool results. A figu
 | `gridpulse/_http.py`, `_cache.py` | One way to ask every source: three tries, then a clear error. The last good copy stays for a while if a source goes down. |
 | `gridpulse/eia.py` | Federal demand, forecasts and generation. |
 | `gridpulse/caiso.py`, `nyiso.py`, `pjm.py`, ... | One client for each grid operator. |
-| `gridpulse/queue.py` | Turns six different queue lists into one table, and reads the federal list of planned plants. |
+| `gridpulse/queue.py` | Turns seven different queue lists into one table, and reads the federal list of planned plants. |
 | `gridpulse/regions.py` | Names, clocks and record demand of every region, in one place. |
 | `gridpulse/client.py` | The `GridPulse` object. The page, the command line and the agent all go through it. |
 | `gridpulse/demand_model.py`, `holidays.py` | The demand forecast. Its measured error is in `backtest.json`. |
@@ -111,6 +111,5 @@ After each answer, code compares the figures in it with the tool results. A figu
 
 ## What I'd fix next
 
-- PJM's queue is missing, because PJM offers no file that a program can download.
-- New England's forecast has the largest error, probably because so much solar power there sits on roofs, where no meter tells the operator how much it makes.
+- The demand forecast isn't as good as the grid operators' own. New England's has the largest error, probably because so much solar power there sits on roofs, where no meter tells the operator how much it makes.
 - The check on the agent's answers looks at figures. It misses some, and it doesn't notice a wrong explanation around a right number. Most mistakes that are left are of that kind.

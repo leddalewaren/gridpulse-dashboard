@@ -1,0 +1,174 @@
+﻿<?xml version="1.0" encoding="UTF-8"?>
+<Projects>
+  <Project>
+    <ProjectNumber>A01</ProjectNumber>
+    <Name>South Lebanon 230 KV</Name>
+    <CommercialName>Ironwood</CommercialName>
+    <State>PA</State>
+    <County>Lebanon</County>
+    <Status>In Service</Status>
+    <TransmissionOwner>ME</TransmissionOwner>
+    <MaximumFacilityOutput>720</MaximumFacilityOutput>
+    <MWEnergy>720</MWEnergy>
+    <MWCapacity>673</MWCapacity>
+    <MWInService>673</MWInService>
+    <ProjectType>Generation Interconnection</ProjectType>
+    <Fuel>Natural Gas</Fuel>
+    <SubmittedDate>4/1/1997</SubmittedDate>
+    <CommercialOperationMilestone>4/1/2002</CommercialOperationMilestone>
+    <ProjectedInServiceDate>4/1/2002</ProjectedInServiceDate>
+    <ActualInServiceDate>4/1/2002</ActualInServiceDate>
+  </Project>
+  <Project>
+    <ProjectNumber>1302456</ProjectNumber>
+    <Name>PJM-TVA</Name>
+    <CommercialName></CommercialName>
+    <State>N/A</State>
+    <County>N/A</County>
+    <Status>Confirmed</Status>
+    <TransmissionOwner></TransmissionOwner>
+    <MaximumFacilityOutput>300</MaximumFacilityOutput>
+    <MWEnergy></MWEnergy>
+    <MWCapacity></MWCapacity>
+    <MWInService></MWInService>
+    <ProjectType>Long-Term Firm Transmission</ProjectType>
+    <Fuel></Fuel>
+    <SubmittedDate></SubmittedDate>
+    <CommercialOperationMilestone></CommercialOperationMilestone>
+    <ProjectedInServiceDate></ProjectedInServiceDate>
+    <ActualInServiceDate></ActualInServiceDate>
+  </Project>
+  <Project>
+    <ProjectNumber>AB1-056</ProjectNumber>
+    <Name>Indian River 230kV I</Name>
+    <CommercialName>Maryland Offshore Wind Energy Project (MOWEP)</CommercialName>
+    <State>DE</State>
+    <County>Sussex</County>
+    <Status>Suspended</Status>
+    <TransmissionOwner>DPL</TransmissionOwner>
+    <MaximumFacilityOutput>247.8</MaximumFacilityOutput>
+    <MWEnergy>247.8</MWEnergy>
+    <MWCapacity>64.4</MWCapacity>
+    <MWInService></MWInService>
+    <ProjectType>Generation Interconnection</ProjectType>
+    <Fuel>Offshore Wind</Fuel>
+    <SubmittedDate>8/31/2015</SubmittedDate>
+    <CommercialOperationMilestone>12/31/2027</CommercialOperationMilestone>
+    <ProjectedInServiceDate>12/31/2027</ProjectedInServiceDate>
+    <ActualInServiceDate></ActualInServiceDate>
+  </Project>
+  <Project>
+    <ProjectNumber>AC1-034</ProjectNumber>
+    <Name>Heartsease DP - Mayo Dunbar 115kV</Name>
+    <CommercialName>Edgecome Solar Energy Center</CommercialName>
+    <State>NC</State>
+    <County>Edgecombe</County>
+    <Status>Engineering and Procurement</Status>
+    <TransmissionOwner>Dominion</TransmissionOwner>
+    <MaximumFacilityOutput>75</MaximumFacilityOutput>
+    <MWEnergy>75</MWEnergy>
+    <MWCapacity>42.75</MWCapacity>
+    <MWInService></MWInService>
+    <ProjectType>Generation Interconnection</ProjectType>
+    <Fuel>Solar</Fuel>
+    <SubmittedDate>8/11/2016</SubmittedDate>
+    <CommercialOperationMilestone>12/31/2027</CommercialOperationMilestone>
+    <ProjectedInServiceDate>12/31/2027</ProjectedInServiceDate>
+    <ActualInServiceDate></ActualInServiceDate>
+  </Project>
+  <Project>
+    <ProjectNumber>AC2-029</ProjectNumber>
+    <Name>Circleville 138kV</Name>
+    <CommercialName>Circleville Solar Energy</CommercialName>
+    <State>OH</State>
+    <County>Pickaway</County>
+    <Status>Pending Termination</Status>
+    <TransmissionOwner>AEP</TransmissionOwner>
+    <MaximumFacilityOutput>70</MaximumFacilityOutput>
+    <MWEnergy>70</MWEnergy>
+    <MWCapacity>26.6</MWCapacity>
+    <MWInService></MWInService>
+    <ProjectType>Generation Interconnection</ProjectType>
+    <Fuel>Solar</Fuel>
+    <SubmittedDate>2/2/2017</SubmittedDate>
+    <CommercialOperationMilestone>12/31/2027</CommercialOperationMilestone>
+    <ProjectedInServiceDate>12/31/2027</ProjectedInServiceDate>
+    <ActualInServiceDate></ActualInServiceDate>
+  </Project>
+  <Project>
+    <ProjectNumber>AE2-289</ProjectNumber>
+    <Name>Frostburg 138 kV</Name>
+    <CommercialName></CommercialName>
+    <State>MD</State>
+    <County>Allegany</County>
+    <Status>Active</Status>
+    <TransmissionOwner>APS</TransmissionOwner>
+    <MaximumFacilityOutput>80</MaximumFacilityOutput>
+    <MWEnergy>80</MWEnergy>
+    <MWCapacity>11.76</MWCapacity>
+    <MWInService></MWInService>
+    <ProjectType>Generation Interconnection</ProjectType>
+    <Fuel>Wind</Fuel>
+    <SubmittedDate>3/29/2019</SubmittedDate>
+    <CommercialOperationMilestone></CommercialOperationMilestone>
+    <ProjectedInServiceDate>12/31/2021</ProjectedInServiceDate>
+    <ActualInServiceDate></ActualInServiceDate>
+  </Project>
+  <Project>
+    <ProjectNumber>AF1-123 - moved to TC1</ProjectNumber>
+    <Name>Harper 230 kV</Name>
+    <CommercialName>CVOW 1, OSS 1 - T1L11</CommercialName>
+    <State>VA</State>
+    <County>City of Chesapeake</County>
+    <Status>Under Construction</Status>
+    <TransmissionOwner>Dominion</TransmissionOwner>
+    <MaximumFacilityOutput>833</MaximumFacilityOutput>
+    <MWEnergy>833</MWEnergy>
+    <MWCapacity>253.2</MWCapacity>
+    <MWInService></MWInService>
+    <ProjectType>Generation Interconnection</ProjectType>
+    <Fuel>Offshore Wind</Fuel>
+    <SubmittedDate>9/17/2019</SubmittedDate>
+    <CommercialOperationMilestone>12/31/2032</CommercialOperationMilestone>
+    <ProjectedInServiceDate>12/31/2032</ProjectedInServiceDate>
+    <ActualInServiceDate></ActualInServiceDate>
+  </Project>
+  <Project>
+    <ProjectNumber>AF1-285</ProjectNumber>
+    <Name>Gunn Road 345 kV</Name>
+    <CommercialName>Scioto Solar</CommercialName>
+    <State>OH</State>
+    <County>Hardin</County>
+    <Status>Partially in Service - Under Construction</Status>
+    <TransmissionOwner>AEP</TransmissionOwner>
+    <MaximumFacilityOutput>130</MaximumFacilityOutput>
+    <MWEnergy>100</MWEnergy>
+    <MWCapacity>56</MWCapacity>
+    <MWInService>86</MWInService>
+    <ProjectType>Generation Interconnection</ProjectType>
+    <Fuel>Solar; Storage</Fuel>
+    <SubmittedDate>10/2/2019</SubmittedDate>
+    <CommercialOperationMilestone>12/31/2026</CommercialOperationMilestone>
+    <ProjectedInServiceDate>12/31/2026</ProjectedInServiceDate>
+    <ActualInServiceDate></ActualInServiceDate>
+  </Project>
+  <Project>
+    <ProjectNumber>AG2-014 - moved to TC2</ProjectNumber>
+    <Name>Meadow Lake 345 kV</Name>
+    <CommercialName></CommercialName>
+    <State>IN</State>
+    <County>White</County>
+    <Status>Active</Status>
+    <TransmissionOwner>AEP</TransmissionOwner>
+    <MaximumFacilityOutput>50</MaximumFacilityOutput>
+    <MWEnergy>50</MWEnergy>
+    <MWCapacity>20</MWCapacity>
+    <MWInService></MWInService>
+    <ProjectType>Generation Interconnection</ProjectType>
+    <Fuel>Storage</Fuel>
+    <SubmittedDate>10/19/2020</SubmittedDate>
+    <CommercialOperationMilestone></CommercialOperationMilestone>
+    <ProjectedInServiceDate>4/1/2029</ProjectedInServiceDate>
+    <ActualInServiceDate></ActualInServiceDate>
+  </Project>
+</Projects>

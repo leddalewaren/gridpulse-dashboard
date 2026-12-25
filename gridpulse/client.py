@@ -346,9 +346,12 @@ class GridPulse:
         status: str | None = None,
         state: str | None = None,
         unclear: bool = False,
+        county: str | None = None,
     ) -> pd.DataFrame:
         """Projects in the grid operators' interconnection queues, largest first. See `QueueClient.summary`."""
-        return self.projects.summary(iso=iso, tech=tech, min_mw=min_mw, status=status, state=state, unclear=unclear)
+        return self.projects.summary(
+            iso=iso, tech=tech, min_mw=min_mw, status=status, state=state, unclear=unclear, county=county
+        )
 
     def queue_stats(self, **filters) -> dict:
         """Totals of the queue by technology, status, planned year, region and state."""

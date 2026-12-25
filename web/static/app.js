@@ -1139,7 +1139,7 @@ async function start() {
     return;
   }
   for (const [key, region] of Object.entries(regions))
-    if (region.main && !["pjm", "bpa"].includes(key)) $("queue-iso").append(h("option", { value: key }, region.label));
+    if (region.market) $("queue-iso").append(h("option", { value: key }, region.label));
   if (!regions[focus]?.main) focus = remembered();
   stayAt(document.getElementById(location.hash.slice(1)));
   keep(2 * 60_000, loadLive);

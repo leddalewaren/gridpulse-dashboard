@@ -191,7 +191,7 @@ class Grid:
             {"iso": "miso", "projects": 2, "as_of": "2026-12-24", "problem": None},
             {"iso": "ercot", "projects": 1, "as_of": "2026-12-01", "problem": None},
             {"iso": "caiso", "projects": 1, "as_of": "2026-12-24", "problem": None},
-            {"iso": "pjm", "projects": None, "as_of": None, "problem": "PJM has no public file"},
+            {"iso": "pjm", "projects": 1, "as_of": "2026-12-24", "problem": None},
         ]
 
     def planned(self, iso="all", **asked):

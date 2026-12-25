@@ -57,9 +57,14 @@ def test_sunlight_is_a_real_reading_now(use):
 
 
 def test_an_empty_queue_search_does_not_read_like_all_is_well(use):
-    result = use("get_interconnection_queue", tech="nuclear")["asked_to_connect"]
+
+    class Silent(Grid):
+        def coverage(self):
+            return [{**row, "problem": f"{row['iso']} is down"} for row in Grid.coverage(self)]
+
+    result = use("get_interconnection_queue", Silent(), tech="nuclear")["asked_to_connect"]
     assert result["projects_found"] == 0 and "were not searched" in result["notes"]
-    assert {"region": "PJM", "problem": "PJM has no public file"} in result["lists_searched"]
+    assert result["lists_searched"][-1]["region"] == "PJM" and result["lists_searched"][-1]["problem"] == "pjm is down"
     # Another region's list has another date, and one question about Texas got the wrong one
     lists = use("get_interconnection_queue", iso="ercot")["asked_to_connect"]["lists_searched"]
     assert lists == [{"region": "ERCOT", "projects": 1, "as_of": "2026-12-01"}]
@@ -71,6 +76,14 @@ def test_projects_in_a_state_are_counted(use):
     assert (result["projects_found"], result["total_gw"]) == (1, 0.15)
     assert "A large part of Nevada is served by NV Energy" in result["notes"] and "cannot_tell" not in result
     assert "whole project" in result["notes"]  # 150 MW is the solar farm with its battery
+
+
+def test_the_agent_can_ask_for_a_county(use):
+    result = use("get_interconnection_queue", state="IA", county="Muscatine")
+    assert result["searched_for"] == {"iso": "all", "state": "IA", "county": "Muscatine"}
+    assert result["asked_to_connect"]["projects_found"] == 0
+    assert result["asked_to_connect"]["cannot_tell"]["projects"] == 2  # the made-up lists name no county
+    assert "county" in use("get_interconnection_queue")["asked_to_connect"]["largest"]["columns"]
 
 
 def test_signed_agreements_are_counted_by_year(use):
@@ -106,11 +119,12 @@ def test_a_region_is_not_taken_for_a_state(use):
 
 
 def test_a_region_without_a_list_still_has_its_planned_plants(use):
-    """The agent used to say it had nothing on new plants in PJM."""
-    result = use("get_interconnection_queue", iso="PJM", min_mw=50)
-    assert "no file that a program can download" in result["asked_to_connect"]["problem"]
-    assert result["planned_or_being_built"]["plants_found"] == 1
-    assert result["searched_for"].items() >= {"iso": "pjm", "min_mw": 50}.items()  # or "over 50 MW" counts as made up
+    """The agent used to say it had nothing on new plants in PJM, whose list was missing for a while."""
+    result = use("get_interconnection_queue", iso="BPA", min_mw=50)
+    assert "Bonneville's queue is not included" in result["asked_to_connect"]["problem"]
+    assert result["planned_or_being_built"]["plants_found"] == 0
+    assert result["searched_for"].items() >= {"iso": "bpa", "min_mw": 50}.items()  # or "over 50 MW" counts as made up
+    assert use("get_interconnection_queue", iso="PJM")["planned_or_being_built"]["plants_found"] == 2
 
 
 def test_plants_that_are_not_begun_fill_the_list_when_few_are(use):

@@ -1,4 +1,4 @@
-"""Projects that wait for a connection, from six lists that all look different, and EIA's list of planned plants.
+"""Projects that wait for a connection, from seven lists that all look different, and EIA's list of planned plants.
 
 The samples in tests/data hold a few real projects of each list, as published on December 24, 2026. The four
 workbooks are stored as text in queue_workbooks.json and built again here, with their odd parts: headings far
@@ -51,7 +51,9 @@ LISTS = {
     "spp": ("GenerateActiveCSV", (DATA / "spp_queue.csv").read_bytes()),
     "nyiso": ("NYISO-Interconnection-Queue", workbook("nyiso")),
     "isone": ("irtt.iso-ne.com", (DATA / "isone_queue.html").read_bytes()),
+    "pjm": ("PlanningQueues.xml", (DATA / "pjm_queue.xml").read_bytes()),
 }
+PJM_CYCLES = ("GenerateXMLTransitionProjectsAll", (DATA / "pjm_cycles.xml").read_bytes())
 PAGE = b"<!doctype html><html><body>We are down, sorry, come back soon</body></html>"
 
 
@@ -60,7 +62,7 @@ def client(web, clock_at):
     clock_at("2026-12-25 02:30")
     # Texas first sends a list of files. The newest one is about something else, and the first one is a month old
     web.on("IceDocListJsonWS", (DATA / "ercot_queue_files.json").read_bytes())
-    for part, answer in LISTS.values():
+    for part, answer in (*LISTS.values(), PJM_CYCLES):
         web.on(part, answer)
     return QueueClient()
 
@@ -118,6 +120,18 @@ RIGHT = {
     Battery addition (no. 1149) | Hydro + Battery | 6.7 | MA | Agreement signed | 2021-08-06 | 2027-03-19
     Lite Brite Battery Storage (no. 1148) | Battery | 300 | MA | Agreement signed | 2021-07-13 | 2028-05-26
     Shaftsbury Solar (no. 674) | Solar | 20 | VT | Agreement signed | 2017-07-28 | 2029-01-01""",
+    "pjm": """
+    Maryland Offshore Wind Energy Project (MOWEP) (AB1-056) | Offshore Wind | 247.8 | DE | Agreement signed, on hold \
+    | 2015-08-31 | 2027-12-31
+    Edgecome Solar Energy Center (AC1-034) | Solar | 75 | NC | Agreement signed | 2016-08-11 | 2027-12-31
+    AE2-289 at Frostburg 138 kV | Wind | 80 | MD | Waiting or in study | 2019-03-29 | 2021-12-31
+    Scioto Solar (AF1-285) | Solar + Battery | 100 | OH | Agreement signed, partly running | 2019-10-02 | 2026-12-31
+    Black Diamond Solar (AG1-460) | Battery | 30 | IL | Agreement signed | 2020-09-30 | 2030-12-15
+    AG2-014 at Meadow Lake 345 kV | Battery | 50 | IN | Waiting or in study | 2020-10-19 | 2029-04-01
+    Juliet Energy (AF2-126) | Solar | 12 | OH | Agreement signed, partly running | 2020-02-28 | 2028-06-01
+    C01-1390 at Joshua Falls 765 kV | Nuclear | 2300 | VA | Waiting or in study | 2026-04-23 | 2033-06-01
+    C01-2089 at Carson - Rawlings 500kV | Solar + Battery | 436.1 | VA | Waiting or in study \
+    | 2026-04-27 | 2031-10-01""",
 }
 
 # Withdrawn, running already, a power line, no size, or a note below the table. R5064 is done, but MISO doesn't say
@@ -130,6 +144,8 @@ NOT_WAITING = {
     "nyiso": ["Scriba-Volney", "Queensboro", "East Setauket", "Torne Valley", "NOTES"],
     # The last one is in New York, and in New York's list
     "isone": ["Park City", "Somerset Wind Link", "Lake Road", "no. 1238", "Willard Storage"],
+    # Running, about to end, withdrawn, 0 MW, two lines, and the old entry of a project that has moved to the new list
+    "pjm": ["Ironwood", "Circleville", "Aurora", "Steward Creek", "PJM-TVA", "Erie West", "moved to"],
 }
 
 
@@ -160,11 +176,11 @@ def test_the_lists_have_as_many_projects_as_a_person_counts(client):
         "spp": 12,
         "nyiso": 8,
         "isone": 4,
-        "pjm": 0,
+        "pjm": 9,
     }
 
 
-def test_each_list_carries_its_own_date_and_pjm_says_why_it_is_missing(client):
+def test_each_list_carries_its_own_date(client):
     rows = {row["iso"]: row for row in client.coverage()}
     assert {iso: row["as_of"] for iso, row in rows.items()} == {
         "miso": "2026-12-24",  # made fresh for every visitor, and it is still December 24 there
@@ -173,9 +189,9 @@ def test_each_list_carries_its_own_date_and_pjm_says_why_it_is_missing(client):
         "spp": "2026-12-23",
         "nyiso": "2026-11-30",
         "isone": "2026-12-24",
-        "pjm": None,
+        "pjm": "2026-12-24",
     }
-    assert "no file" in rows["pjm"]["problem"] and all(rows[iso]["problem"] is None for iso in LISTS)
+    assert set(rows) == set(LISTS) and all(row["problem"] is None for row in rows.values())
 
 
 def test_a_project_without_a_size_is_left_out_and_a_long_name_stays_whole(client, web):
@@ -373,7 +389,7 @@ def test_a_question_about_one_technology_finds_combinations_too(client):
 def test_size_and_status_narrow_the_list_and_the_largest_comes_first(client):
     df = client.summary(min_mw=400)
     assert df["capacity_mw"].min() == 400 and df["capacity_mw"].is_monotonic_decreasing
-    assert set(df["iso"]) == {"miso", "caiso", "ercot", "nyiso", "isone"}
+    assert set(df["iso"]) == {"miso", "caiso", "ercot", "nyiso", "isone", "pjm"}
     df = client.summary("nyiso", tech="wind", min_mw=800, status="under CONSTRUCTION")
     assert df["project"].tolist() == ["Empire Wind 1"]
     assert client.summary(min_mw=99999).empty
@@ -382,18 +398,28 @@ def test_size_and_status_narrow_the_list_and_the_largest_comes_first(client):
 def test_a_state_goes_by_its_name_or_its_letters(client):
     assert client.summary(state="Nevada")["project"].tolist() == ["ARES NEVADA"]
     assert client.summary(state=" nv ")["project"].tolist() == ["ARES NEVADA"]
-    assert client.summary(state="Ohio").empty
+    assert len(client.summary(state="Ohio")) == 2 and client.summary(state="Utah").empty
+
+
+def test_a_county_goes_by_its_name(client):
+    """A reporter in Garden City, Kansas asked about Finney County, and the agent had no counties."""
+    for name in ("Dinwiddie", "dinwiddie county"):
+        assert client.summary(state="VA", county=name)["project"].tolist() == ["C01-2089 at Carson - Rawlings 500kV"]
+    assert client.summary(county="Dinwiddie", state="Ohio").empty
+    unnamed = client.summary("miso", county="Dinwiddie", unclear=True)
+    assert len(unnamed) and set(unnamed["county"]) == {""}
 
 
 def test_a_signed_agreement_includes_what_is_on_hold_or_under_construction(client):
     signed = client.summary(status="agreement signed")
     assert {"Empire Wind 1", "J2100 at ARGENTA - PALISADES 345.0kV"} <= set(signed["project"])
-    assert set(client.summary(status="on hold")["iso"]) == {"spp"}
+    assert set(client.summary(status="on hold")["iso"]) == {"spp", "pjm"}
     assert set(client.summary(status="Under Construction")["iso"]) == {"miso", "nyiso"}
 
 
 def test_offshore_wind_is_found_where_it_is_marked(client):
-    marked = {"Empire Wind 1", "Vineyard Mid-Atlantic West"}
+    maryland = "Maryland Offshore Wind Energy Project (MOWEP) (AB1-056)"
+    marked = {"Empire Wind 1", "Vineyard Mid-Atlantic West", maryland}
     assert set(client.summary(tech="offshore wind")["project"]) == marked
     assert marked < set(client.summary(tech="wind")["project"])
 
@@ -417,7 +443,7 @@ def test_questions_about_things_that_do_not_exist_get_a_helpful_answer(client):
         client.summary(status="finished")
     with pytest.raises(BadQuestion, match="Unknown region 'Ohio'"):
         client.summary("Ohio")
-    for iso, words in (("PJM", "no file that a program can download"), ("bpa", "not included"), ("tva", "Tennessee")):
+    for iso, words in (("bpa", "not included"), ("tva", "Tennessee")):
         with pytest.raises(BadQuestion, match=words):
             client.summary(iso)
 
@@ -480,6 +506,7 @@ SIZE = {
     "spp": ",Capacity,",
     "nyiso": "SP (MW)",
     "isone": "<th>Net MW</th>",
+    "pjm": "MWEnergy",
 }
 
 
@@ -518,6 +545,16 @@ def test_a_list_that_was_read_before_stays_for_three_days(client, web, monkeypat
                 client.summary("spp")
 
 
+def test_pjm_needs_both_of_its_lists(client, web):
+    """With one of them, hundreds of projects would be missing without a word."""
+    for answer in (503, PJM_CYCLES[1].replace(b"Stage", b"Phase")):
+        web.on(PJM_CYCLES[0], answer)
+        with pytest.raises(SourceError, match="PJM's queue"):
+            client.summary("pjm")
+    asked = web.asked(PJM_CYCLES[0])[0]
+    assert asked.method == "POST" and web.asked("PlanningQueues")[0].headers["accept-encoding"] == "identity"
+
+
 def test_two_visitors_at_once_read_each_list_once(client, web):
     seen = []
     visitors = [
@@ -525,7 +562,7 @@ def test_two_visitors_at_once_read_each_list_once(client, web):
     ]
     [visitor.start() for visitor in visitors]
     [visitor.join() for visitor in visitors]
-    assert len(seen) == 2 and [len(web.asked(part)) for part, _ in LISTS.values()] == [1] * 6
+    assert len(seen) == 2 and [len(web.asked(part)) for part, _ in LISTS.values()] == [1] * 7
 
 
 # ── EIA's planned power plants ───────────────────────────────────────────────
@@ -578,6 +615,7 @@ def test_planned_plants_of_one_place_and_kind_with_their_month(eia):
     assert f"{df['online_date'][0]:%Y-%m-%d}" == "2026-11-01"
     assert set(eia.planned("spp")["project"]) >= {"Riverton"} and "Riverton" not in set(eia.planned("pjm")["project"])
     assert eia.planned(min_mw=1000)["project"].str.contains("Coastal Virginia").all()
+    assert eia.planned(state="KS", county="Cherokee County")["project"].tolist() == ["Riverton"]
 
 
 def test_a_plant_has_a_row_for_each_step_and_counts_once(eia):

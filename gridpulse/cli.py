@@ -157,14 +157,15 @@ def prices(iso, csv):
 @_region
 @click.option("--tech", default=None, help="solar, wind, battery, gas, nuclear, hydro")
 @click.option("--state", default=None, help="Nevada or NV")
+@click.option("--county", default=None, help="A part of its name, such as Finney")
 @click.option("--status", default=None, help="in study, study done, agreement signed, under construction")
 @click.option("--min-mw", default=0.0, show_default=True, type=float)
 @click.option("--stats", is_flag=True, help="Totals only")
 @_csv
-def queue(iso, tech, state, status, min_mw, stats, csv):
+def queue(iso, tech, state, county, status, min_mw, stats, csv):
     """Projects waiting to connect to the grid."""
     with _grid("Downloading the operators' lists (up to 30 seconds)...") as gp:
-        asked = dict(iso=iso, tech=tech, min_mw=min_mw, status=status, state=state)
+        asked = dict(iso=iso, tech=tech, min_mw=min_mw, status=status, state=state, county=county)
         df, unclear = gp.queue(**asked), gp.queue(**asked, unclear=True)
         totals = gp.projects.stats(df)
         failed = {row["iso"]: row["problem"] for row in gp.projects.coverage() if row["iso"] in URLS and row["problem"]}
@@ -233,8 +234,8 @@ def queue(iso, tech, state, status, min_mw, stats, csv):
         console.print(open_ones, style="dim", highlight=False)
     if not csv and region_key(iso) == "all":  # or "nothing found" in Ohio would read like "nothing planned"
         console.print(
-            f"From the lists of {', '.join(_label(key) for key in URLS if key not in failed)}. PJM, Bonneville and "
-            "the utilities outside the markets have no list that GridPulse can read.",
+            f"From the lists of {', '.join(_label(key) for key in URLS if key not in failed)}. GridPulse has no list "
+            "of Bonneville and of the utilities outside the markets.",
             style="dim",
         )
 
