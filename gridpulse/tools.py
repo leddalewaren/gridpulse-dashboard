@@ -248,6 +248,11 @@ def _round(value, digits: int = 0):
     return round(float(value), digits) if digits else round(float(value))
 
 
+def _table(rows: list[dict]) -> dict | list:
+    """A long list with its titles only once, which takes half the room."""
+    return rows and {"columns": list(rows[0]), "rows": [list(row.values()) for row in rows]}
+
+
 def _day(value) -> str | None:
     """A date as 2026-12-24, or None if it is missing."""
     return None if value is None or pd.isna(value) else f"{pd.Timestamp(value):%Y-%m-%d}"
@@ -433,17 +438,16 @@ def _past_day(gp: GridPulse, key: str, day) -> dict:
         "region": region.name,
         **({"covers": _COVERS[key]} if key in _COVERS else {}),
         "past_day": {"date": date_text, **({"holiday": special} if special else {}), **whole},
-        "hourly_mw": {
-            "columns": ["hour_ending", "demand", *(["operator_forecast"] if planned else [])],
-            "rows": [
-                [
-                    clock(row.datetime, region.tz).split(" on ")[0],
-                    _round(row.mw),
-                    *([_round(planned.get(row.datetime))] if planned else []),
-                ]
+        "hourly_mw": _table(
+            [
+                {
+                    "hour_ending": clock(row.datetime, region.tz).split(" on ")[0],
+                    "demand": _round(row.mw),
+                    **({"operator_forecast": _round(planned.get(row.datetime))} if planned else {}),
+                }
                 for row in demand.itertuples()
-            ],
-        },
+            ]
+        ),
     }
     recent = gp.load(iso=key, hours=72)
     recent = recent[recent["type"] == "Demand"].sort_values("datetime")
@@ -1039,19 +1043,21 @@ def _requests(gp: GridPulse, key: str, status: str | None, asked: dict) -> dict:
             "by_planned_year": _groups(totals["by_year"], "year", most=20),
             **({"by_region": _groups(regions, "region")} if len(regions) > 1 else {}),
             **({"by_state": _groups(totals["by_state"], "state")} if len(totals["by_state"]) > 1 else {}),
-            "largest": [
-                {
-                    "project": row["project"],
-                    **({"region": REGIONS[row["iso"]].label} if key == "all" else {}),
-                    "technology": row["technology"],
-                    "capacity_mw": _round(row["capacity_mw"], 1),
-                    "state": row["state"] or None,
-                    "status": row["status"],
-                    "operators_own_word": row["operator_status"] or None,
-                    "planned_online": _month(row["online_date"]),
-                }
-                for row in df.head(10).to_dict("records")
-            ],
+            "largest": _table(
+                [
+                    {
+                        "project": row["project"],
+                        **({"region": REGIONS[row["iso"]].label} if key == "all" else {}),
+                        "technology": row["technology"],
+                        "capacity_mw": _round(row["capacity_mw"], 1),
+                        "state": row["state"] or None,
+                        "status": row["status"],
+                        "operators_own_word": row["operator_status"] or None,
+                        "planned_online": _month(row["online_date"]),
+                    }
+                    for row in df.head(20).to_dict("records")
+                ]
+            ),
         }
     if len(unclear):
         result["cannot_tell"] = {
@@ -1118,22 +1124,25 @@ def _plants(gp: GridPulse, key: str, asked: dict) -> dict:
         return result
     df["status"] = df["status"].str.replace(r"^(Under construction), .*", r"\1", regex=True)
     totals, is_begun = gp.projects.stats(df), df["status"].isin(["Under construction", "Built, not running yet"])
-    begun = df[is_begun].head(12)
+    begun = df[is_begun].head(25)
+    others = df[~is_begun].head(35 - len(begun))
 
-    def listed(rows: pd.DataFrame) -> list[dict]:
-        return [
-            {
-                "plant": row.project,
-                "company": row.company or None,
-                "technology": row.technology,
-                "capacity_mw": _round(row.capacity_mw, 1),
-                "county": row.county or None,
-                "state": row.state,
-                "stage": row.status,
-                "planned_start": _month(row.online_date),
-            }
-            for row in rows.itertuples()
-        ]
+    def listed(rows: pd.DataFrame) -> dict | list:
+        return _table(
+            [
+                {
+                    "plant": row.project,
+                    "company": row.company or None,
+                    "technology": row.technology,
+                    "capacity_mw": _round(row.capacity_mw, 1),
+                    "county": row.county or None,
+                    "state": row.state,
+                    "stage": row.status,
+                    "planned_start": _month(row.online_date),
+                }
+                for row in rows.itertuples()
+            ]
+        )
 
     return {
         **result,
@@ -1141,7 +1150,8 @@ def _plants(gp: GridPulse, key: str, asked: dict) -> dict:
         "by_technology": _groups(totals["by_technology"], "technology", "plants"),
         "by_planned_year": _groups(totals["by_year"], "year", "plants", most=20),
         "largest_being_built": listed(begun),
-        "largest_not_begun": listed(df[~is_begun].head(18 - len(begun))),
+        "largest_not_begun": listed(others),
+        "smaller_ones_not_listed": len(df) - len(begun) - len(others),
     }
 
 

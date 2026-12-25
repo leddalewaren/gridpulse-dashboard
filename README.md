@@ -49,7 +49,7 @@ The page is open to your own computer only. `gridpulse serve --host 0.0.0.0` ope
 | Prices | the operators' own feeds | minutes. PJM publishes a day later |
 | Projects waiting to connect | six operators' public queue lists | days to a month |
 | Planned plants, retail prices, gas | EIA | days to two months |
-| Weather and warnings | Open-Meteo and the National Weather Service | minutes |
+| Weather and warnings | Open-Meteo and the National Weather Service. Tonight and tomorrow come from the Service's blend of models | minutes |
 
 The page and the agent say how old their numbers are, and old ones are marked. When a source fails, its last numbers stay for a few hours, with their age, and weather warnings for one hour. After that the page says what is missing. It doesn't fill the gap with a guess.
 

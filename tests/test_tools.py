@@ -17,10 +17,13 @@ def use(clock_at):
     return lambda name, gp=None, **inputs: json.loads(tools.run(name, inputs, gp or Grid()))
 
 
-def by_hour(result):
-    """The hourly table of the fuel mix as one dict for each hour."""
-    table = result["hourly_history_mw"]
+def listed(table):
+    """A table with its titles only once as one dict for each row."""
     return [dict(zip(table["columns"], row, strict=True)) for row in table["rows"]]
+
+
+def by_hour(result):
+    return listed(result["hourly_history_mw"])
 
 
 # ── Real mistakes ────────────────────────────────────────────────────────────
@@ -80,8 +83,8 @@ def test_what_is_being_built_stands_apart_from_what_was_asked_for(use):
         {"stage": "Planned", "plants": 1, "gw": 0.06},
         {"stage": "Under construction", "plants": 1, "gw": 0.005},  # and not 0.0
     ]
-    assert [row["plant"] for row in built["largest_being_built"]] == ["Small Sun"]
-    assert built["largest_not_begun"][0]["planned_start"] == "2028-06"
+    assert [row["plant"] for row in listed(built["largest_being_built"])] == ["Small Sun"]
+    assert listed(built["largest_not_begun"])[0]["planned_start"] == "2028-06" and built["smaller_ones_not_listed"] == 0
 
 
 def test_the_list_of_plants_cannot_show_that_something_is_not_being_built(use):
@@ -109,11 +112,12 @@ def test_plants_that_are_not_begun_fill_the_list_when_few_are(use):
 
     class Many(Grid):
         def planned(self, **asked):
-            return pd.concat([Grid.planned(self)] + [Grid.planned(self).head(1)] * 11, ignore_index=True)
+            return pd.concat([Grid.planned(self)] + [Grid.planned(self).head(1)] * 40, ignore_index=True)
 
     built = use("get_interconnection_queue", Many())["planned_or_being_built"]
-    assert (built["plants_found"], len(built["largest_being_built"]), len(built["largest_not_begun"])) == (13, 1, 12)
-    assert built["largest_not_begun"][0]["company"] == "Sun & Co." and built["largest_not_begun"][0]["county"] is None
+    begun, others = listed(built["largest_being_built"]), listed(built["largest_not_begun"])
+    assert (built["plants_found"], len(begun), len(others), built["smaller_ones_not_listed"]) == (42, 1, 34, 7)
+    assert others[0]["company"] == "Sun & Co." and others[0]["county"] is None
 
 
 def test_projects_whose_list_leaves_out_the_answer_are_named(use):
@@ -668,7 +672,7 @@ def test_a_ranking_keeps_old_readings_apart(use):
 
 
 def test_missing_numbers_become_null_and_the_text_is_valid_json(use):
-    assert use("get_interconnection_queue")["asked_to_connect"]["largest"][0]["planned_online"] is None
+    assert use("get_interconnection_queue")["asked_to_connect"]["largest"]["rows"][0][-1] is None
 
 
 @pytest.mark.parametrize(

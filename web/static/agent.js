@@ -103,13 +103,14 @@ export function richText(text) {
 
 function proof(result) {
   const looked = result.tool_calls.map((call) => {
-    const where = call.input?.iso && call.input.iso !== "all" ? ` ${String(call.input.iso).toUpperCase()}` : "";
+    const { iso, state, day } = call.input || {};
+    const what = [iso && iso !== "all" && String(iso).toUpperCase(), state, day].filter(Boolean).join(" ");
     const failed = call.ok === false;
     return h(
       "span",
       { class: failed ? "look bad" : "look", title: failed ? plain(call.problem || "") : "" },
-      `${TOOLS[call.tool] || call.tool}${where}`,
-      h("em", {}, failed ? "no data" : call.age || ""),
+      `${TOOLS[call.tool] || call.tool} ${what}`.trim(),
+      h("em", {}, failed ? "no data" : day ? "" : call.age || ""),
     );
   });
   // The check doesn't see every figure, so the page says how many it looked at
