@@ -148,6 +148,37 @@ def test_the_csv_opens_safely_in_a_spreadsheet(page):
     assert ",'=J1," in answer.text and "2025-10-08" in answer.text
 
 
+class Silent(Grid):
+    """Texas doesn't answer."""
+
+    def coverage(self):
+        problem = {"projects": 0, "as_of": None, "problem": "ERCOT's queue did not answer in time"}
+        return [{**row, **problem} if row["iso"] == "ercot" else row for row in Grid.coverage(self)]
+
+
+def test_the_name_of_the_csv_says_which_list_is_missing(page):
+    name = lambda address: page(Silent()).get(address).headers["content-disposition"]
+    assert name("/api/queue.csv") == 'attachment; filename="gridpulse-queue-without-ercot.csv"'
+    assert name("/api/queue.csv?iso=miso") == 'attachment; filename="gridpulse-queue-miso.csv"'
+
+
+def test_projects_that_do_not_say_what_they_are_are_counted_apart(page):
+    """ "Solar" had 1,731 projects, and nothing said that 389 more might belong there."""
+    data = page().get("/api/queue?tech=solar").json()
+    assert data["total_projects"] == 2 and data["unclear"] == {"projects": 1, "total_mw": 90}
+    assert page().get("/api/queue").json()["unclear"] == {"projects": 0, "total_mw": 0}
+
+
+def test_a_plant_in_steps_is_one_point_on_the_map(page):
+    class Steps(Grid):
+        def planned(self, **asked):
+            return Grid.planned(self).assign(plant=1, plant_mw=65.0, project="Big Sun")
+
+    (point,) = page(Steps()).get("/api/map/plants").json()["points"]
+    assert (point["capacity_mw"], point["planned_year"], point["last_year"]) == (65, 2027, 2028)
+    assert point["status"] == "Planned. A part is being built"
+
+
 def test_news_has_titles_and_safe_links_only(page, web):
     item = "<item><title>{}</title><link>{}</link><pubDate>Wed, 23 Dec 2026 10:00:00 GMT</pubDate></item>"
     good, bad = item.format("A &lt;b&gt;title", "https://a.example/1"), item.format("Trap", "javascript:alert(1)")

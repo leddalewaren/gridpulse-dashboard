@@ -136,7 +136,12 @@ def _queue_notes(gp: GridPulse, key: str, regions: set[str], asked: dict, result
                 "requests are in none of these lists."
             )
     if key not in ("miso", "nyiso"):
-        notes.append("Only MISO and NYISO say what is under construction. For the others see planned_or_being_built.")
+        notes.append(
+            "Only MISO and NYISO say of every project whether it is under construction. For the others see "
+            "planned_or_being_built."
+        )
+    if any("partly running" in row["status"] for row in result.get("by_status", [])):
+        notes.append("'partly running': it may feed the grid already, in part or for tests, and some do so fully.")
     if any(row["year"] == "already past" for row in result.get("by_planned_year", [])):
         notes.append("'already past': the planned date is over, but the project still waits.")
     if any(" + " in row["technology"] for row in result.get("by_technology", [])):
@@ -161,7 +166,7 @@ def _plants(gp: GridPulse, key: str, asked: dict) -> dict:
     df, source = gp.projects.planned(iso=key, **asked), gp.projects.planned()["source"].iloc[0]
     result = {
         "what_this_is": f"Plants of 1 MW and more that companies have reported to EIA as planned. {source}.",
-        "plants_found": len(df),
+        "plants_found": df["plant"].nunique(),
         "total_gw": _gw(df["capacity_mw"].sum()),
         "careful": "Companies report the stage themselves, and it can lag by many months. A plant that is listed as "
         "not begun may be under construction by now, so this list can't show that something is not being built.",
@@ -172,6 +177,8 @@ def _plants(gp: GridPulse, key: str, asked: dict) -> dict:
     totals, is_begun = gp.projects.stats(df), df["status"].isin(["Under construction", "Built, not running yet"])
     begun = df[is_begun].head(25)
     others = df[~is_begun].head(35 - len(begun))
+    shown = pd.concat([begun, others])
+    steps = shown[shown["plant_mw"] > shown["capacity_mw"] + 0.05].drop_duplicates(["plant", "technology"])
 
     def listed(rows: pd.DataFrame) -> dict | list:
         return as_table(
@@ -197,7 +204,19 @@ def _plants(gp: GridPulse, key: str, asked: dict) -> dict:
         "by_planned_year": _groups(totals["by_year"], "year", "plants", most=20),
         "largest_being_built": listed(begun),
         "largest_not_begun": listed(others),
-        "smaller_ones_not_listed": len(df) - len(begun) - len(others),
+        **(
+            {
+                "these_plants_come_in_steps_with_a_row_for_each_year_and_stage": as_table(
+                    [
+                        {"plant": row.project, "technology": row.technology, "all_steps_mw": rounded(row.plant_mw, 1)}
+                        for row in steps.itertuples()
+                    ]
+                )
+            }
+            if len(steps)
+            else {}
+        ),
+        "smaller_ones_not_listed": df["plant"].nunique() - shown["plant"].nunique(),
     }
 
 

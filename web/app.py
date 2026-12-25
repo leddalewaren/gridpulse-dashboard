@@ -37,6 +37,7 @@ from gridpulse._time import age_hours
 from gridpulse._together import together
 from gridpulse.client import NeedsKey
 from gridpulse.prices import SPP_WEST, comparable
+from gridpulse.queue import no_list
 from gridpulse.regions import EVERYWHERE, MAIN, MARKETS, REGIONS, BadQuestion, region_key
 from gridpulse.states import STATE_PRICES, STATE_REGION
 
@@ -363,10 +364,18 @@ def create_app(
             return send({"states": totals.to_dict("index"), "points": df})
         elif layer == "plants":
             df = in_time(gp.projects.planned)
-            columns = ["project", "technology", "capacity_mw", "state", "status", "planned_year", "lat", "lon"]
-            return send(
-                {"points": df[df["capacity_mw"] >= 50][columns], "all": len(df), "source": df["source"].iloc[0]}
+            # One point for all steps of a plant, with the stage of the largest one
+            of_one, begun = [df["plant"], df["technology"]], df["status"].str.startswith(("Under", "Built"))
+            years, partly = df["planned_year"].groupby(of_one), begun.groupby(of_one).transform("any") & ~begun
+            df = df.assign(
+                capacity_mw=df["plant_mw"],
+                planned_year=years.transform("min"),
+                last_year=years.transform("max"),
+                status=df["status"].where(~partly, df["status"] + ". A part is being built"),
             )
+            df = df[df["capacity_mw"] >= 50].drop_duplicates(["plant", "technology"])
+            columns = ["plant", "project", "technology", "capacity_mw", "state", "status", "planned_year", "last_year"]
+            return send({"points": df[[*columns, "lat", "lon"]], "source": df["source"].iloc[0] if len(df) else ""})
         else:
             raise BadQuestion(
                 "Unknown map layer. Choose demand, prices, warnings, power-cost, cooling, data-centers or plants"
@@ -378,9 +387,11 @@ def create_app(
     @app.get("/api/queue")
     def queue(tech: str | None = None, iso: str | None = None):
         df = in_time(lambda: gp.queue(iso=iso, tech=tech))
+        unclear = gp.queue(iso=iso, tech=tech, unclear=True)  # above all in the Midwest, whose list leaves out a lot
         return send(
             {
                 **gp.projects.stats(df),
+                "unclear": {"projects": len(unclear), "total_mw": round(float(unclear["capacity_mw"].sum()))},
                 "largest": df.head(25),
                 "lists": gp.projects.coverage(),
                 "shown": min(25, len(df)),
@@ -395,7 +406,9 @@ def create_app(
         # A cell that starts with one of these would run as a formula in a spreadsheet
         text = df.select_dtypes(exclude="number").columns
         df[text] = df[text].apply(lambda column: column.str.replace(r"^([=+\-@])", r"'\1", regex=True))
-        name = "-".join(["gridpulse-queue", *(part for part in (iso, tech) if part)])
+        silent = [row["iso"] for row in gp.projects.coverage() if row["problem"] and not no_list(row["iso"])]
+        without = ["without", *silent] if silent and region_key(iso) == "all" else []
+        name = "-".join(["gridpulse-queue", *(part for part in (iso, tech) if part), *without])
         headers = {
             "Content-Disposition": f'attachment; filename="{"".join(c for c in name if c.isalnum() or c == "-")}.csv"'
         }

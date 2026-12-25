@@ -78,7 +78,9 @@ RIGHT = {
     S1068 at Cronk Road | Not stated | 150 | MI | Waiting or in study | - | 2027-01-01
     J2100 at ARGENTA - PALISADES 345.0kV | Battery | 250 | MI | Agreement signed | 2021-08-13 | 2029-07-12
     J1040 at Wishek Junction 230 kV Substation | Wind | 250 | ND | Agreement signed, under construction \
-    | 2018-03-12 | 2023-05-14""",
+    | 2018-03-12 | 2023-05-14
+    J1299 at Miner - Kelso 161kV Line | Solar | 149 | MO | Agreement signed, under construction \
+    | 2019-04-29 | 2025-04-30""",
     "caiso": """
     MONTEZUMA (HIGH WINDS III) | Wind + Battery | 38 | CA | Agreement signed | 2003-11-18 | 2024-04-01
     BLUEWATER RENEWABLE ENERGY STORAGE | Hydro | 500 | CA | Agreement signed | 2005-06-21 | 2028-12-31
@@ -87,7 +89,7 @@ RIGHT = {
     VULCAN | Solar + Battery | 250 | AZ | Study done, no agreement yet | 2018-04-16 | 2027-12-31
     AIR STATION 1 | Solar + Battery | 40 | CA | Study done, no agreement yet | 2019-04-15 | 2021-12-31""",
     "ercot": """
-    Harald (BearKat Wind B) | Wind | 162.1 | TX | Agreement signed | 2013-11-27 | 2026-12-03
+    Harald (BearKat Wind B) | Wind | 162.1 | TX | Agreement signed, partly running | 2013-11-27 | 2026-12-03
     Nazareth Solar | Solar | 203 | TX | Agreement signed | 2014-06-19 | 2027-08-31
     Tucana BESS | Battery | 201.3 | TX | Study done, no agreement yet | 2021-06-03 | 2028-03-01
     Tokio Solar | Solar | 170.45 | TX | Agreement signed | 2021-08-12 | 2027-08-25
@@ -126,7 +128,8 @@ NOT_WAITING = {
     "ercot": ["Silver Star repower", "Woodward I repower"],  # -7.2 and 0 MW, because a repowering counts the change
     "spp": ["TI-18-0827"],
     "nyiso": ["Scriba-Volney", "Queensboro", "East Setauket", "Torne Valley", "NOTES"],
-    "isone": ["Park City", "Somerset Wind Link", "Lake Road", "no. 1238"],
+    # The last one is in New York, and in New York's list
+    "isone": ["Park City", "Somerset Wind Link", "Lake Road", "no. 1238", "Willard Storage"],
 }
 
 
@@ -252,8 +255,9 @@ def test_a_missing_state_is_the_one_of_the_same_owners_other_projects(client):
 def test_a_missing_state_stays_missing_when_the_owner_works_in_several():
     rows = [("North", "Polk", "IA")] * 9 + [("North", "Polk County", "MN")] + [("South", "Lake", "MI")] * 19
     rows += [("South", "Bay", "AR"), ("North", "polk", ""), ("South", "Huron", ""), ("", "Lake", ""), ("West", "", "")]
+    rows += [("South", "Polk", "")]  # nearly all of South's projects are in Michigan, but Polk is in Iowa or Minnesota
     df = pd.DataFrame(rows, columns=["transmissionOwner", "county", "state"])
-    assert module._states(df).tolist()[-4:] == ["", "MI", "", ""]  # 90% isn't enough, and 95% is
+    assert module._states(df).tolist()[-5:] == ["", "MI", "", "", ""]  # 90% isn't enough, and 95% is
 
 
 # MISO stores times in UTC. Its midnights, 04:00 in summer and 05:00 in winter, show that its days are Eastern
@@ -574,13 +578,33 @@ def test_planned_plants_of_one_place_and_kind_with_their_month(eia):
     assert f"{df['online_date'][0]:%Y-%m-%d}" == "2026-11-01"
     assert set(eia.planned("spp")["project"]) >= {"Riverton"} and "Riverton" not in set(eia.planned("pjm")["project"])
     assert eia.planned(min_mw=1000)["project"].str.contains("Coastal Virginia").all()
-    assert eia.stats(eia.planned())["total_projects"] == len(eia.planned())
 
 
-def test_a_plant_with_many_units_is_one_plant(eia):
-    df = eia.planned().set_index("project")["capacity_mw"]
-    assert df.loc[["Project Matador Gas Plant (PMG)"]].tolist() == [3 * 57]
-    assert df.loc[["Horizon"]].tolist() == [2 * 48]  # and so it belongs on a map of plants of 50 MW and more
+def test_a_plant_has_a_row_for_each_step_and_counts_once(eia):
+    df = eia.planned()
+    size = df.set_index("project")["capacity_mw"]
+    assert size.loc[["Horizon"]].tolist() == [2 * 48]  # two units, and so it belongs on a map of 50 MW and more
+    # All of Matador was in the year and at the stage of its largest unit, and 8.8 GW were two years too early
+    steps = df[df["project"].str.contains("Matador")]
+    assert steps[["capacity_mw", "planned_year"]].to_numpy().tolist() == [[3 * 57, 2030], [50, 2027]]
+    assert steps["status"].tolist() == ["Planned, approvals not started", "Under construction, up to half done"]
+    assert set(steps["plant_mw"]) == {221} and len(eia.planned(min_mw=200, state="TX")) == 2
+    totals = eia.stats(df)  # Matador has two steps, and Sunnyside has panels and a battery
+    assert totals["total_projects"] == df["plant"].nunique() == len(df) - 2
+    assert sum(row["projects"] for row in totals["by_technology"]) == len(df) - 1
+    assert sum(row["total_mw"] for row in totals["by_year"]) == totals["total_mw"]
+
+
+def test_a_hybrid_is_a_plant_with_two_technologies(eia):
+    """EIA has a line for the panels and one for the battery, so nothing was found."""
+    df = eia.planned(tech="hybrid")
+    assert set(df["project"]) == {"Sunnyside Solar Energy Center"} and sorted(df["capacity_mw"]) == [20, 40]
+
+
+def test_a_new_layout_of_eias_workbook_is_a_failure_of_the_source(eia, web):
+    web.on("november_generator2026", workbook("planned", old="Plant State", new="State of the plant"))
+    with pytest.raises(SourceError, match="can't be read"):
+        eia.planned()
 
 
 def test_without_a_workbook_the_planned_plants_are_a_failure(eia, web):

@@ -63,6 +63,40 @@ def test_nothing_found_is_said_with_the_lists_that_were_searched(run):
     assert "Nothing found" in shown and "From the lists of MISO, CAISO, ERCOT" in shown and "PJM" in shown
 
 
+def test_a_list_that_fails_is_named_and_does_not_get_into_the_csv(run):
+    """Without the Texas list there were 101 projects in Texas instead of 1,768, and not a word about it."""
+
+    class Silent(Client):
+        def coverage(self):
+            problem = {"projects": 0, "as_of": None, "problem": "ERCOT's queue did not answer in time"}
+            return [{**row, **problem} if row["iso"] == "ercot" else row for row in Client.coverage(self)]
+
+    for words in (["queue"], ["queue", "--stats"], ["queue", "--csv"]):
+        result = run(*words, client=Silent)
+        assert "ERCOT's queue did not answer in time, so its projects are missing here" in result.stderr
+        assert "did not answer" not in result.stdout
+    assert "From the lists of MISO, CAISO, SPP" in " ".join(run("queue", client=Silent).stdout.split())
+    assert "did not answer" not in run("queue", "--iso", "miso", client=Silent).output
+
+
+def test_long_tables_end_with_the_rest_in_one_line(run):
+    """By state, 659 projects were missing below the twelfth line."""
+
+    class Many(Client):
+        def queue(self, unclear=False, **asked):
+            df = Client.queue(self).head(1)
+            states = pd.concat([df.assign(state=code, capacity_mw=100.0) for code in "ABCDEFGHIJKLMNO"])
+            return states.iloc[:0] if unclear else states
+
+    lines = [line.split() for line in run("queue", "--stats", client=Many).output.splitlines()]
+    assert ["all", "others", "3", "0.3"] in lines and "may belong" not in run("queue", client=Many).output
+
+
+def test_projects_that_may_belong_to_an_answer_are_mentioned(run):
+    for words in (["queue", "--tech", "solar"], ["queue", "--tech", "solar", "--stats"]):
+        assert "1 more (0 GW) may belong here too" in " ".join(run(*words).output.split())
+
+
 @pytest.mark.parametrize("problem", [SourceError("EIA", "did not answer in time"), ValueError("Unknown region 'mars'")])
 def test_trouble_is_one_clear_line(run, problem):
     class Broken(Client):

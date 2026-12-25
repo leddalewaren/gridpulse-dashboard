@@ -386,7 +386,10 @@ const LAYERS = {
             p.project,
             [
               { value: power(p.capacity_mw), name: p.technology },
-              { value: p.planned_year ? String(p.planned_year) : "–", name: "planned start" },
+              {
+                value: [...new Set([p.planned_year, p.last_year])].filter(Boolean).join(" to ") || "–",
+                name: "planned start",
+              },
             ],
             `${p.state}. ${p.status}`,
           ],
@@ -409,7 +412,7 @@ const LAYERS = {
             ),
           ),
         ),
-        note: `${number(points.length)} plants, ${gigawatts(total, 0)} GW. ${data.source}.`,
+        note: `${number(new Set(points.map((p) => p.plant)).size)} plants, ${gigawatts(total, 0)} GW. ${data.source}.`,
       };
     },
   },
@@ -880,7 +883,11 @@ const loadQueue = () =>
     if ($("queue-tech").value !== tech || $("queue-iso").value !== iso) return; // another choice in the meantime
     const size = (mw) => gigawatts(mw, mw && mw < 9950 ? 1 : 0);
     $("queue-total").textContent = `${size(data.total_mw)} GW`;
-    $("queue-count").textContent = `${number(data.total_projects)} projects, by technology`;
+    $("queue-count").textContent =
+      `${number(data.total_projects)} projects, by technology` +
+      (data.unclear.projects
+        ? `. ${number(data.unclear.projects)} more (${size(data.unclear.total_mw)} GW) don't say clearly what they are`
+        : "");
     const tops = data.by_technology.slice(0, 8),
       rest = data.by_technology.slice(8),
       row = (name, r, extra = {}) => ({

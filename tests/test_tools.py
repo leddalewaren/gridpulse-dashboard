@@ -118,12 +118,34 @@ def test_plants_that_are_not_begun_fill_the_list_when_few_are(use):
 
     class Many(Grid):
         def planned(self, **asked):
-            return pd.concat([Grid.planned(self)] + [Grid.planned(self).head(1)] * 40, ignore_index=True)
+            more = [Grid.planned(self).head(1).assign(plant=number) for number in range(3, 43)]
+            return pd.concat([Grid.planned(self), *more], ignore_index=True)
 
     built = use("get_interconnection_queue", Many())["planned_or_being_built"]
     begun, others = listed(built["largest_being_built"]), listed(built["largest_not_begun"])
     assert (built["plants_found"], len(begun), len(others), built["smaller_ones_not_listed"]) == (42, 1, 34, 7)
     assert others[0]["company"] == "Sun & Co." and others[0]["county"] is None
+
+
+def test_a_plant_that_comes_in_steps(use):
+    """Project Matador was put into 2028 with all of its 11.7 GW, and 8.8 of them are due in 2030."""
+
+    class Steps(Grid):
+        def planned(self, **asked):
+            df = Grid.planned(self).assign(plant=1, plant_mw=65.0, project="Big Sun")
+            return pd.concat([df, df.head(1).assign(technology="Battery", capacity_mw=9.0, plant_mw=9.0)])
+
+    built = use("get_interconnection_queue", Steps())["planned_or_being_built"]
+    assert built["plants_found"] == 1 and built["total_gw"] == 0.074
+    assert built["by_planned_year"] == [
+        {"year": "2027", "plants": 1, "gw": 0.005},
+        {"year": "2028", "plants": 1, "gw": 0.069},
+    ]
+    steps = listed(built["these_plants_come_in_steps_with_a_row_for_each_year_and_stage"])
+    assert steps == [{"plant": "Big Sun", "technology": "Solar", "all_steps_mw": 65.0}]
+    assert not [
+        name for name in use("get_interconnection_queue")["planned_or_being_built"] if name.startswith("these_plants")
+    ]
 
 
 def test_projects_whose_list_leaves_out_the_answer_are_named(use):

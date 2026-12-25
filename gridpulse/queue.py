@@ -21,7 +21,7 @@ import openpyxl  # noqa: F401  pandas loads it on first use, which breaks when t
 import pandas as pd
 
 from ._cache import Cache
-from ._http import RetryClient, SourceError
+from ._http import RetryClient, SourceError, readable
 from ._time import to_local, utc_now
 from .regions import EVERYWHERE, REGIONS, BadQuestion, region_key
 from .states import STATE_NAMES
@@ -216,8 +216,8 @@ def _join(first: pd.Series, second: pd.Series, by: str) -> list[str]:
 def _states(df: pd.DataFrame) -> pd.Series:
     """
     The states in MISO's list, which leaves out two in three. A missing one is where at least 95% of the same line
-    owner's projects in that county are, or else 95% of all of them. Tried on the 2,781 projects that do name their
-    state and can be told in this way, it is right for 99 in 100.
+    owner's projects in that county are, or else 95% of all of them. If the list has that county in other states only,
+    it stays open. Tried on the projects that do name their state, it is right for 99 in 100 of those it tells.
     """
 
     def usual(states: pd.Series) -> str | None:
@@ -229,7 +229,9 @@ def _states(df: pd.DataFrame) -> pd.Series:
     )
     county = county.str.lower().str.replace(r" (county|parish)$", "", regex=True)
     near, anywhere = (named.groupby(place).transform(usual) for place in ([owner, county], [owner]))
-    return named.fillna(near).fillna(anywhere).fillna("")
+    known = named.groupby(county).agg(lambda states: set(states.dropna())).to_dict()
+    fits = [not known.get(place) or state in known[place] for place, state in zip(county, anywhere, strict=True)]
+    return named.fillna(near).fillna(anywhere.where(fits)).fillna("")
 
 
 def no_list(key: str) -> str | None:
@@ -270,10 +272,14 @@ class QueueClient:
         df["status"] = status.mask(df["applicationStatus"].str.match("Active|Pending", na=False), "Waiting or in study")
         df["stage"] = df["studyPhase"].mask(done, df["postGIAStatus"])
         df = df.dropna(subset=["status"]).drop_duplicates("projectNumber", keep="last")
-        # The size is in the summer column, or for projects still in study in the columns of the last decision point
-        size = df["summerNetMW"]
-        for columns in (["winterNetMW"], ["dp2ErisMw", "dp2NrisMw"], ["dp1ErisMw", "dp1NrisMw"]):
-            size = size.where(size > 0, df[columns].max(axis=1))
+        # The first columns keep the size of the request. At two decision points a project can go on with less
+        size, first, second = (
+            df[columns].max(axis=1)
+            for columns in (["summerNetMW"], ["dp1ErisMw", "dp1NrisMw"], ["dp2ErisMw", "dp2NrisMw"])
+        )
+        decided = second.where(second > 0, first)
+        size = size.where(size > 0, df["winterNetMW"]).where(lambda asked: asked > 0, decided)
+        size = size.mask((decided > 0) & (decided < size), decided)
         both = (df["fuelType"] == "Hybrid") & df["facilityType"].str.contains("/")  # "Solar/Battery"
         fuel = df["fuelType"].where(~both, df["facilityType"])
         # The date in a signed agreement counts. It is nearly always later than the one asked for
@@ -334,7 +340,10 @@ class QueueClient:
                 return "Agreement signed"
             return "Study done, no agreement yet" if "FIS Completed" in phase else "Waiting or in study"
 
-        phase = _words(df["GIM Study Phase"])
+        # From this day on a plant may feed the grid, first for tests. It leaves the list when all of it is approved,
+        # and that can take years
+        phase, feeds = _words(df["GIM Study Phase"]), _date(df["Approved for Synchronization"]).set_axis(df.index)
+        since = feeds.dt.strftime("approved for synchronization %Y-%m-%d").fillna("")
         return pd.DataFrame(
             {
                 "project": _words(df["Project Name"]),
@@ -342,8 +351,8 @@ class QueueClient:
                 "capacity_mw": df["Capacity (MW)"],
                 "state": "TX",
                 "county": df["County"],
-                "status": phase.map(status),
-                "operator_status": phase,
+                "status": phase.map(status).mask(feeds.notna(), "Agreement signed, partly running"),
+                "operator_status": _join(phase, since, ", "),
                 "queue_date": _date(df["Screening Study Started"]),
                 "online_date": _date(df["Projected COD"]),
             }
@@ -433,6 +442,7 @@ class QueueClient:
         df = pd.DataFrame([row for row in rows if len(row) == len(names)], columns=names)
         df = df.loc[:, ~df.columns.duplicated()]  # the first "SIS" says if that study is done, the second links to it
         df = df[(df["Status"] == "A") & (df["Type"] == "G")]  # active, and a generator, not a power line
+        df = df[df["ST"] != "NY"]  # New England studies these too, and New York's own list has them
         status = df["SIS"].map({"Y": "Study done, no agreement yet"}).fillna("Waiting or in study")
         return pd.DataFrame(
             {
@@ -530,21 +540,24 @@ class QueueClient:
         """
         Totals of a table with technology, iso, state, status, online_date and capacity_mw, largest first, and by year
         in order. A date from before this month is "already past": the project still waits, and nobody changed the date.
+        A planned plant that comes in several steps counts once.
         """
+        project = df["plant"] if "plant" in df else pd.Series(df.index, index=df.index)
         year = df["online_date"].dt.year.astype("Int64").astype(str).mask(df["online_date"].isna(), "not stated")
         year = year.mask(df["online_date"] < pd.Timestamp(utc_now()).normalize().replace(day=1), "already past")
         state = df["state"].where(df["state"] != "", "not stated")
 
         def by(column: str, values: pd.Series | None = None) -> list[dict]:
-            groups = df["capacity_mw"].groupby(df[column] if values is None else values).agg(["sum", "count"])
+            place = df[column] if values is None else values
+            mw, projects = df["capacity_mw"].groupby(place).sum(), project.groupby(place).nunique()
             return [
-                {column: name, "total_mw": round(float(g["sum"])), "projects": int(g["count"])}
-                for name, g in groups.sort_values("sum", ascending=False).iterrows()
+                {column: name, "total_mw": round(float(total)), "projects": int(projects[name])}
+                for name, total in mw.sort_values(ascending=False).items()
             ]
 
         return {
             "total_mw": round(float(df["capacity_mw"].sum())),
-            "total_projects": len(df),
+            "total_projects": project.nunique(),
             "by_technology": by("technology"),
             "by_iso": by("iso"),
             "by_state": by("state", state),
@@ -559,14 +572,18 @@ class QueueClient:
         self, iso: str | None = "all", tech: str | None = None, min_mw: float = 0, state: str | None = None
     ) -> pd.DataFrame:
         """
-        Power plants of 1 MW and more that are planned or being built, from EIA Form 860M, largest first.
+        Power plants of 1 MW and more that are planned or being built, from EIA Form 860M, largest first. A plant has a
+        row for each technology, and also for each year and stage, if it comes in steps.
 
-        Columns: iso, project, company, technology, capacity_mw, county, state, status, planned_year, online_date, lat,
-        lon, source. `online_date` is the first day of the planned month. `iso` is "other" for utilities that GridPulse
-        doesn't know.
+        Columns: iso, plant, project, company, technology, capacity_mw, plant_mw, county, state, status, planned_year,
+        online_date, lat, lon, source. `plant` is EIA's number, and `plant_mw` is the size of all steps of the same
+        technology, to which `min_mw` applies. `online_date` is the first day of the planned month. `iso` is "other" for
+        utilities that GridPulse doesn't know. `tech="hybrid"` finds plants with more than one technology.
         """
-        df, key = _planned_cache.get("860m", self._planned), region_key(iso)
-        df = df[_fits(df, tech, min_mw, state=state).fillna(False)]
+        df, key = _planned_cache.get("860m", readable("EIA's list of planned plants", self._planned)), region_key(iso)
+        if (tech or "").strip().lower() == "hybrid":
+            df, tech = df[df.groupby("plant")["technology"].transform("nunique") > 1], None
+        df = df[_fits(df.assign(capacity_mw=df["plant_mw"]), tech, min_mw, state=state).fillna(False)]
         return (df if key == "all" else df[df["iso"] == key]).reset_index(drop=True)
 
     def _planned(self) -> pd.DataFrame:
@@ -609,10 +626,15 @@ class QueueClient:
                 "source": f"EIA Form 860M, {month[1].title()} {month[2]}" if month else "EIA Form 860M",
             }
         ).dropna(subset=["capacity_mw"])  # the notes below the table have no size
-        # The list has a row for every generating unit. A plant is one project, and as far along as its largest unit
-        out = out.assign(plant=df["Plant ID"]).sort_values("capacity_mw", ascending=False)
-        sums = out.groupby(["plant", "technology"])["capacity_mw"].transform("sum")
-        out = out.assign(capacity_mw=sums).drop_duplicates(["plant", "technology"]).drop(columns="plant")
+        # The list has a row for every generating unit. Project Matador in Texas has units for 2027, 2028 and 2030, and
+        # some of them are being built. So units are put together only if they share the year and the stage
+        out.insert(1, "plant", df.loc[out.index, "Plant ID"].astype(int))
+        step = ["plant", "technology", "status", "planned_year"]
+        out = out.sort_values("online_date")  # the first month of a step counts
+        out["capacity_mw"] = out.groupby(step, dropna=False)["capacity_mw"].transform("sum")
+        out = out.drop_duplicates(step)
+        size = out.groupby(["plant", "technology"])["capacity_mw"].transform("sum")
+        out.insert(out.columns.get_loc("capacity_mw") + 1, "plant_mw", size)
         return out.sort_values(["capacity_mw", "project"], ascending=[False, True]).reset_index(drop=True)
 
     def close(self):
