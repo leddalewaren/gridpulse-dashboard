@@ -598,7 +598,8 @@ def test_a_missing_comparison_has_a_reason(use, monkeypatch, when, words):
 def test_prices_that_are_not_out_yet_come_with_the_time_they_usually_do(use):
     r = use("get_day_ahead_prices", iso="ercot")
     assert r["today"]["average_price"] == 14 and r["tomorrow"] == (
-        "GridPulse has no prices for Fri Dec 25 yet. They usually come out today between 12:30 and 1 PM Central time"
+        "GridPulse has no prices for Fri Dec 25 yet. They usually come out on Thu Dec 24 between 12:30 and 1:00 PM "
+        "Central time"
     )
 
 
@@ -664,9 +665,9 @@ def test_the_markets_side_by_side_and_the_ones_that_are_missing(use):
     r = use("get_day_ahead_prices")
     texas, new_york = r["markets"]
     assert new_york["market"] == "NYISO" and new_york["tomorrow"]["average_price"] == 27.5
-    assert texas["place"] == "Texas" and "between 12:30 and 1 PM" in texas["tomorrow"]
+    assert texas["place"] == "Texas" and "between 12:30 and 1:00 PM" in texas["tomorrow"]
     assert "prices_in_the_coming_hours" not in new_york["today"]
-    assert "needs an account" in r["missing"] and "No answer from CAISO, MISO, ISO-NE, SPP right now" in r["missing"]
+    assert "wants an account" in r["missing"] and "No answer from CAISO, MISO, ISO-NE, SPP right now" in r["missing"]
 
 
 def test_pjms_day_ahead_prices_are_said_to_be_missing_and_where_to_look(use):

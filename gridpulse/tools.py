@@ -702,16 +702,17 @@ _SETTLED = {
     "what_this_is": "Day-ahead prices: what was settled for each hour in the market's auction of the day before. They "
     "show what the market expected then. They are no forecast of the real-time price, which can end up far from them",
     "age": "settled the day before",
+    "source": "the grid operators' own files",
     "units": "$/MWh",
 }
 _SETTLED_NOTES = {
-    "all": "An hour is named by its end: 6:00 PM is the hour from 5 to 6 PM. The averages count every zone or hub the "
-    "same, however much power it uses.",
+    "all": "An hour is named by its end: 6:00 PM is the hour from 5:00 to 6:00 PM. The averages count every zone or "
+    "hub the same, however much power it uses.",
     "miso": "MISO's days begin at midnight Eastern Standard Time, which is 11 PM Central time in winter.",
     "spp": NOTES["spp"],
 }
 _NOT_PJM = (
-    "PJM is not in here. A program needs an account for its day-ahead prices, but anyone can look at them in PJM's "
+    "PJM is not in here, because its data service wants an account. Anyone can see some of its day-ahead prices in its "
     "Data Viewer, at dataviewer.pjm.com."
 )
 
@@ -764,23 +765,30 @@ def _average(rows: pd.DataFrame) -> pd.Series:
 
 
 def _settled_days(df: pd.DataFrame, key: str, by_hour: bool = False) -> dict:
-    """Today and tomorrow in one market, each summed up in a few numbers. A day without prices says why."""
-    days, tz = {}, REGIONS[key].tz
-    for name, day in zip(("today", "tomorrow"), day_ahead.days(key), strict=True):
-        rows, date = df[df["datetime"].isin(day_ahead.hours(key, day))], f"{day:%a %b} {day.day}"
-        if rows.empty:
-            later = f" yet. They usually come out today {day_ahead.COME_OUT[key]}" if name == "tomorrow" else ""
-            days[name] = f"GridPulse has no prices for {date}{later}"
-            continue
-        average = _average(rows)
-        days[name] = {
-            "day": date,
-            "average_price": _round(average.mean(), 2),
-            "most_expensive_hour": {"hour_ending": _hour(average.idxmax(), tz), "price": average.max()},
-            "cheapest_hour": {"hour_ending": _hour(average.idxmin(), tz), "price": average.min()},
-            **(_zones_and_hours(rows, average, tz) if by_hour else {}),
-        }
-    return days
+    """Today and tomorrow in one market. For a day without prices it says so, and when they usually come out."""
+    today, tomorrow = day_ahead.days(key)
+    name = lambda day: f"{day:%a %b} {day.day}"
+    return {
+        "today": _settled_day(df, key, today, by_hour) or f"GridPulse has no prices for {name(today)}",
+        "tomorrow": _settled_day(df, key, tomorrow, by_hour)
+        or f"GridPulse has no prices for {name(tomorrow)} yet. They usually come out on {name(today)} "
+        f"{day_ahead.COME_OUT[key]}",
+    }
+
+
+def _settled_day(df: pd.DataFrame, key: str, day: dt.date, by_hour: bool) -> dict | None:
+    """One day summed up in a few numbers."""
+    rows, tz = df[df["datetime"].isin(day_ahead.hours(key, day))], REGIONS[key].tz
+    if rows.empty:
+        return None
+    average = _average(rows)
+    return {
+        "day": f"{day:%a %b} {day.day}",
+        "average_price": _round(average.mean(), 2),
+        "most_expensive_hour": {"hour_ending": _hour(average.idxmax(), tz), "price": average.max()},
+        "cheapest_hour": {"hour_ending": _hour(average.idxmin(), tz), "price": average.min()},
+        **(_zones_and_hours(rows, average, tz) if by_hour else {}),
+    }
 
 
 def _zones_and_hours(rows: pd.DataFrame, average: pd.Series, tz: str) -> dict:
@@ -788,9 +796,13 @@ def _zones_and_hours(rows: pd.DataFrame, average: pd.Series, tz: str) -> dict:
     zones = rows.groupby("zone")["lmp"].mean().sort_values(ascending=False).round(2)
     table = rows.pivot(index="datetime", columns="zone", values="lmp")[list(zones.index)]
     if len(zones) > 8:  # eleven or more prices for every hour would bury the answer
-        high, low = (table.max(axis=1), table.idxmax(axis=1)), (table.min(axis=1), table.idxmin(axis=1))
         table = pd.DataFrame(
-            dict(zip(("highest", "highest_zone", "lowest", "lowest_zone"), (*high, *low), strict=True))
+            {
+                "highest": table.max(axis=1),
+                "highest_zone": table.idxmax(axis=1),
+                "lowest": table.min(axis=1),
+                "lowest_zone": table.idxmin(axis=1),
+            }
         )
     if len(zones) > 1:
         table.insert(0, "average", average)

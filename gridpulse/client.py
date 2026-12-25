@@ -238,8 +238,7 @@ class GridPulse:
         What the markets settled in advance for every hour of today and, once it is out, of tomorrow, in order of time.
         Same columns as `lmp`, and `datetime` is the end of the hour. A day is the market's own, see day_ahead.py.
 
-        "all" returns every market that answered. PJM is never in it, because it gives these prices only to people with
-        an account.
+        "all" returns every market that answered. PJM is never in it, because its data service wants an account.
         """
         key = region_key(iso)
         if key != "all" and key not in day_ahead.COME_OUT:

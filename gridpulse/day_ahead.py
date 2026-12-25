@@ -18,14 +18,14 @@ from ._time import to_local, to_utc, utc_now
 from .regions import REGIONS
 
 # When the prices of the next day are usually there, from the times of the operators' files in 2026. California's
-# file has no time, so that one is from the operator's schedule. PJM is not here, because it wants an account.
+# file has no time, so that one is from the operator's schedule. PJM is missing: its data service wants an account.
 COME_OUT = {
     "caiso": "at about 1 PM Pacific time",
-    "ercot": "between 12:30 and 1 PM Central time",
+    "ercot": "between 12:30 and 1:00 PM Central time",
     "miso": "at about 1 PM Central time",
     "nyiso": "at about 9:30 AM Eastern time",
     "isone": "at about 1 PM Eastern time",
-    "spp": "between 1 and 2 PM Central time",
+    "spp": "between 1:00 and 2:00 PM Central time",
 }
 HOUR = pd.Timedelta(hours=1)
 PATIENCE = 20  # seconds. The file of the Great Plains has 4 MB, and the agent can wait longer than the page
@@ -58,7 +58,7 @@ def ends(iso: str, day: dt.date, numbers: Iterable[int], second: Iterable[bool])
     known = {}
     for end in hours(iso, day):
         number = to_local(end - HOUR, _clock(iso)).hour + 1
-        known[number, (number, False) in known] = end
+        known[number, (number, False) in known] = end  # True if the number was there before
     return [known[int(number), bool(later)] for number, later in zip(numbers, second, strict=True)]
 
 
