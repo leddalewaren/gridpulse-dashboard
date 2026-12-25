@@ -57,6 +57,7 @@ _TITLES = [
 ]
 _TITLES = [(kind, factor, re.compile(pattern, re.IGNORECASE)) for kind, factor, pattern in _TITLES]
 _RULE = re.compile(r"^\s*\|?[\s:|-]*-[\s:|-]*$")  # the line of dashes under the titles
+_YEAR_IN_A_TITLE = re.compile(r"\b20\d\d\b(?=[^\n]*\|[^\n]*\n\s*\|[\s:|-]*-[\s:|-]*(?:\n|$))")  # "2026 GWh"
 
 _NUMBER = re.compile(
     r"(?<![\w.,/])(?<![A-Za-z]-)"  # not inside a name such as NP15 or GEN-2021, and not the tail of a longer number
@@ -172,6 +173,11 @@ def _cells(text: str) -> list[Cell]:
                 ]
                 # "$/MWh" over the names of the rows goes for every column that has no unit of its own
                 units[2:] = [unit or units[1] for unit in units[2:]]
+                # and a column called "Change" is in the unit of those before it, if they agree
+                for column, title in enumerate(titles):
+                    before = {unit for unit in units[2:column] if unit}
+                    if units[column] is None and len(before) == 1 and _WORKED_OUT.search(title):
+                        units[column] = before.pop()
             else:
                 start, row_name = at, parts[1]
                 for column, part in enumerate(parts):
@@ -191,6 +197,7 @@ def _plain(answer: str) -> str:
 def find_figures(answer: str) -> list[Figure]:
     """Every number in the answer that states something about the grid, prices or weather."""
     text = _NOT_A_FIGURE.sub(lambda m: " " * len(m.group()), _plain(answer))
+    text = _YEAR_IN_A_TITLE.sub("    ", text)
     found = []
     for match in _NUMBER.finditer(text):
         end, kind, factor = match.end(), None, None
@@ -323,7 +330,8 @@ class Facts:
             candidates, scales = set().union(*here), (1,)
         elif figure.kind == "any":
             candidates = [value for values in self.values.values() for value in values]
-            scales = (1, 1000)  # a table column headed "GW" can hide the unit
+            # A table column headed "GW" can hide the unit, and so can "19.77 cents, up from 17.77"
+            scales = (1, 1000, 10) if re.search(r"\bcents?\b|¢", figure.sentence) else (1, 1000)
         else:
             candidates = self.values.get(figure.kind, ())
             scales = (1,)
@@ -374,10 +382,13 @@ def _is_number(value) -> bool:
 
 # ── Figures that follow from others ──────────────────────────────────────────
 
-_STEP = re.compile(  # what stands between two numbers of a calculation: a unit and an operator
-    r"[^\d\n|=]{0,24}?(?:\s*(?P<sure>[−+×÷*])\s*|\s(?P<maybe>[-–x/])\s)\(?(?:US)?\$?"
+_STEP = re.compile(  # what stands between two numbers of a calculation: a unit and an operator. "223 (+19%)" is none
+    r"[^\d\n|=]{0,24}?(?:\s*(?<!\()(?P<sure>[−+×÷*])\s*|\s(?P<maybe>[-–x/])\s)\(?(?:US)?\$?"
 )
 _DO = {"−": "-", "–": "-", "×": "*", "x": "*", "÷": "/"}
+# 40 − (28 + 3 − 1) is worked out as 40 − 28 − 3 + 1
+_AFTER_A_MINUS = re.compile(r"(?<=[−–-])\s*\([^()|\n=]*\)")
+_OTHER_SIGN = str.maketrans({"+": "−", "−": "+", "–": "+"})
 
 
 def _alike(*figures: Figure) -> bool:
@@ -416,7 +427,7 @@ def _written_out(answer: str, figures: list[Figure]) -> list[tuple[bool, float, 
     The results of the calculations an answer shows, such as 22,188 − 17,311 − 1,383. Each comes with how far it can
     be off because its parts are rounded, and twice: in the units as written, and in the one unit of each kind.
     """
-    text, results = _plain(answer), []
+    text, results = _AFTER_A_MINUS.sub(lambda m: m.group().translate(_OTHER_SIGN), _plain(answer)), []
     numbers = list(re.finditer(r"\d[\d,]*(?:\.\d+)?", text))
     chain, steps = numbers[:1], []
     for number, following in zip_longest(numbers, numbers[1:]):
@@ -502,12 +513,12 @@ def _is_from_a_table(figure: Figure, known: list[Figure]) -> bool:
     True if a table in the answer gives it. In a row called "Gap", "Total" or the like, a figure follows from the
     rows above it, and in such a column from the ones before it. Outside of the table it can be a column's total.
     """
-    here, above, before, columns = figure.cell, [], [], {}
+    here, above, before, columns, outside = figure.cell, [], [], {}, []
     for other in sorted(known, key=lambda other: other.place):
         there = other.cell
         if not there:
-            continue
-        if not here or here.table != there.table:
+            outside.append(other)
+        elif not here or here.table != there.table:
             columns.setdefault((there.table, there.column), []).append(other)
         elif here.sum_row and there.column == here.column and there.row < here.row:
             above.append(other)
@@ -520,6 +531,9 @@ def _is_from_a_table(figure: Figure, known: list[Figure]) -> bool:
         len(line) == 2 and here and here.table == line[0].cell.table and _is_from_pair(figure, *line) for line in lines
     ):
         return True
+    rest, slack = sum(other.value for other in above), sum(other.slack for other in above)
+    if above and any(_alike(figure, whole, *above) and _is(figure, whole.value - rest, slack) for whole in outside):
+        return True  # "All others", when the total is only in the text
     return any(_adds_up(figure, line) for line in lines)
 
 

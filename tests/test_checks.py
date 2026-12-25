@@ -422,3 +422,34 @@ def test_names_with_numbers_are_not_figures():
         )
     ]
     assert check("It was 61.6°F in Boston and 59.7°F in New York.", data)["unsourced"] == []
+
+
+LAST_YEAR = """| Region | 2026 GWh | 2025 GWh | Change |
+|---|---|---|---|
+| Texas | 1,399.7 | 1,176.6 | {} (+19.0%) |"""
+
+
+def test_a_year_in_a_title_is_no_figure_and_a_change_has_the_unit_of_its_columns():
+    data = [json.dumps({"gwh": 1399.7}), json.dumps({"gwh": 1176.6})]
+    assert check(LAST_YEAR.format("+223.1"), data)["unsourced"] == []
+    assert check(LAST_YEAR.format("+232.1"), data)["unsourced"] == ["232.1"]
+
+
+def test_brackets_in_a_calculation_are_understood():
+    data = [json.dumps({"zones": [{"price": 40.27, "energy": 28.15, "congestion": 0.35, "loss": -0.41}]})]
+    text = "Carbon is ${}/MWh, because $40.27 − ($28.15 + $0.35 − $0.41) = ${}."
+    assert check(text.format("12.18", "12.18"), data)["unsourced"] == []
+    assert check(text.format("11.28", "11.28"), data)["unsourced"] == ["$11.28/MWh", "$11.28"]
+
+
+def test_a_price_in_cents_keeps_its_meaning_in_the_same_sentence():
+    data = [json.dumps({"cents_per_kwh": 19.77, "a_year_before_cents_per_kwh": 17.77})]
+    assert check("Power costs 19.77 cents per kWh, up from 17.77 a year earlier.", data)["unsourced"] == []
+    assert check("Power costs 19.77 cents per kWh, up from 16.77 a year earlier.", data)["unsourced"] == ["16.77"]
+
+
+def test_the_others_are_the_rest_of_a_total_in_the_text():
+    data = [json.dumps({"by_stage": [{"stage": "Under construction", "gw": 4.2}], "plant_mw": 2640})]
+    text = "Of 4.2 GW, one is most.\n\n| Plant | GW |\n|---|---|\n| Offshore | 2.6 |\n| All others | {} |"
+    assert check(text.format("1.6"), data)["unsourced"] == []
+    assert check(text.format("1.9"), data)["unsourced"] == ["1.9"]
