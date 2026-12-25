@@ -20,7 +20,7 @@ from ._json import clean
 from ._time import age_hours, age_text, clock, iso_z, to_local, utc_now
 from ._together import together
 from .nws import EVENTS, OFF_THE_MAINLAND
-from .prices import SPP_WEST, comparable
+from .prices import NOTES, comparable
 from .queue import URLS, no_list, state_code
 from .regions import CITIES, EVERYWHERE, LOWER_48, MAIN, MARKETS, REGIONS, BadQuestion, City, region_key
 from .states import STATE_NAMES, STATE_REGION
@@ -86,11 +86,12 @@ DEFINITIONS = [
     {
         "name": "get_lmp",
         "description": (
-            "The newest wholesale electricity prices in $/MWh by zone or hub, with the average, the highest, the "
-            "lowest and the congestion part where the market publishes it. Real-time prices for nyiso, caiso, ercot, "
-            "miso and spp. PJM and New England need a key that may not be set. BPA has no market price. The newest "
-            "reading only, no price history and no price forecast. Also has the newest daily price of natural gas at "
-            "Henry Hub, a few days old, because gas plants often set the power price."
+            "The newest wholesale electricity prices in $/MWh by zone or hub, with the average, the highest and the "
+            "lowest, and for a single market the parts for energy, congestion and losses where it publishes them. "
+            "Real-time prices for nyiso, caiso, ercot, miso and spp. PJM and New England need a key that may not be "
+            "set. BPA has no market price. The newest reading only, no price history and no price forecast. Also has "
+            "the newest daily price of natural gas at Henry Hub, a few days old, because gas plants often set the "
+            "power price."
         ),
         "input_schema": {
             "type": "object",
@@ -529,12 +530,13 @@ def _prices(gp: GridPulse, iso="all") -> dict:
             **_when(group["datetime"].max(), market),
         }
         if key != "all":
+            parts = [part for part in ("energy", "congestion", "loss") if zones[part].notna().any()]
             entry["zones"] = [
-                {"zone": row.zone, "price": _round(row.lmp, 2), "congestion": _round(row.congestion, 2)}
-                for row in zones.itertuples()
+                {"zone": row["zone"], "price": _round(row["lmp"], 2), **{part: _round(row[part], 2) for part in parts}}
+                for row in zones.to_dict("records")
             ]
-            if len(zones) > len(group):
-                entry["zones_note"] = f"{SPP_WEST} is a market of its own and is not in the average or the spread."
+            if market in NOTES:
+                entry["zones_note"] = NOTES[market]
         markets.append(entry)
     markets.sort(key=lambda entry: -entry["average_price"])
     result = {

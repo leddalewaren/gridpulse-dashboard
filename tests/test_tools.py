@@ -228,6 +228,19 @@ def test_prices_come_with_average_spread_and_kind(use):
     assert m["zones"][0] == {"zone": "New York City", "price": 28.15, "congestion": -1.0}
 
 
+def test_a_price_comes_with_the_parts_its_market_publishes(use, monkeypatch):
+    """The agent said that New York publishes no losses, and that nobody can tell what part of a Texan spread is
+    congestion."""
+    parts = {"energy": 5.9, "congestion": 11.28, "loss": 0.52}
+    row = {"datetime": pd.Timestamp("2026-12-25 02:00"), "zone": "New York City", "lmp": 17.7}
+    monkeypatch.setattr(Grid, "lmp", lambda self, iso: prices.table([{**row, **parts}], iso, "real-time, 5-min"))
+    (market,) = use("get_lmp", iso="nyiso")["markets"]
+    assert market["zones"] == [{"zone": "New York City", "price": 17.7, **parts}] and "zones_note" not in market
+    monkeypatch.setattr(Grid, "lmp", lambda self, iso: prices.table([row], iso, "real-time, 15-min"))
+    (market,) = use("get_lmp", iso="ercot")["markets"]
+    assert market["zones"] == [{"zone": "New York City", "price": 17.7}] and "is congestion" in market["zones_note"]
+
+
 def test_comparing_markets_names_the_ones_that_are_missing(use):
     assert "CAISO, ERCOT, MISO, PJM, ISO-NE, SPP" in use("get_lmp", iso="all")["missing"].replace("No price from ", "")
 
