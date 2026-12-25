@@ -44,6 +44,8 @@ def test_an_empty_queue_search_does_not_read_like_all_is_well(use):
     result = use("get_interconnection_queue", tech="nuclear")
     assert result["projects_found"] == 0 and "were not searched" in result["notes"]
     assert {"region": "PJM", "problem": "PJM has no public file"} in result["lists_searched"]
+    # Another region's list has another date, and one question about Texas got the wrong one
+    assert [r["region"] for r in use("get_interconnection_queue", iso="pjm")["lists_searched"]] == ["PJM"]
 
 
 def test_the_national_total_is_given_in_gigawatts_and_not_left_to_adding_up(use):
@@ -145,7 +147,8 @@ def test_which_region_is_closest_to_its_record(use):
 def test_a_region_says_what_it_is(use):
     """Bonneville is a federal agency. A small model once called it the ISO with the highest renewable share."""
     result = use("get_renewable_summary")
-    assert {r["region"]: r["kind"] for r in result["regions"]} == {"CAISO": "ISO market", "PJM": "ISO market"}
+    rows = result["regions_now"] + result["regions_with_old_readings_only"]
+    assert {r["region"]: r["kind"] for r in rows} == {"CAISO": "ISO market", "PJM": "ISO market"}
     assert [tools._kind(key) for key in ("bpa", "tva")] == ["federal agency, no market", "utility, no market"]
     assert result["highest"] == result["highest_of_the_seven_markets"]
 
@@ -189,7 +192,17 @@ def test_the_rocky_mountains_are_not_in_the_average_of_the_plains(use):
 
 
 def test_prices_bring_the_gas_price_with_its_day(use):
-    assert use("get_lmp", iso="all")["natural_gas"] == {"henry_hub_usd_per_mmbtu": 2.70, "day": "2026-12-22"}
+    assert use("get_lmp", iso="all")["natural_gas"] == {
+        "henry_hub_usd_per_mmbtu": 2.70,
+        "day": "2026-12-22",
+        "age": "a daily price, 3 days old",
+    }
+
+
+def test_prices_say_first_that_they_are_not_typical(use):
+    """A warning at the end wasn't enough: a small model called the newest price typical, three times out of three."""
+    first, *_ = use("get_lmp", iso="nyiso").items()
+    assert first[0] == "what_this_is" and "typical" in first[1]
 
 
 def test_the_warmest_and_the_coldest_city_are_named(use):
@@ -199,7 +212,9 @@ def test_the_warmest_and_the_coldest_city_are_named(use):
 
 def test_weather_brings_the_warnings(use):
     (warning,) = use("get_weather")["weather_warnings"]
-    assert warning["region"] == "MISO" and warning["states"] == "MI" and warning["until"] == "9:00 AM CST on Dec 25"
+    assert warning["warning"] == "Winter Storm Warning" and warning["why_it_matters"] == "snow"
+    (place,) = warning["only_in"]
+    assert place["region"] == "MISO" and place["states"] == "MI" and place["until"] == "9:00 AM CST on Dec 25"
 
 
 @pytest.mark.parametrize("name", [tool["name"] for tool in tools.DEFINITIONS])
@@ -207,9 +222,16 @@ def test_no_tool_has_a_fault_of_its_own(use, name):
     assert "error" not in use(name, **({"iso": "pjm"} if name == "get_demand" else {}))
 
 
-def test_a_ranking_carries_the_age_of_every_reading(use):
-    ages = {r["region"]: r["age"] for r in use("get_renewable_summary")["regions"]}
-    assert ages == {"CAISO": "18 minutes old", "PJM": "22.1 hours old"}
+def test_a_ranking_keeps_old_readings_apart(use):
+    """In one list, a small model presented PJM's share from the day before as the present."""
+    result = use("get_renewable_summary")
+    ages = {name: {r["region"]: r["age"] for r in result[name]} for name in result if name.startswith("regions")}
+    assert ages == {
+        "regions_now": {"CAISO": "18 minutes old"},
+        "regions_with_old_readings_only": {"PJM": "22.1 hours old"},
+    }
+    assert result["highest"]["region"] == "CAISO"
+    assert use("get_renewable_summary", iso="pjm")["highest"]["region"] == "PJM"  # better an old one than none
 
 
 def test_missing_numbers_become_null_and_the_text_is_valid_json(use):

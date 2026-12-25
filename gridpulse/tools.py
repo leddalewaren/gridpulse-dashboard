@@ -17,7 +17,7 @@ import pandas as pd
 
 from . import demand_model, fuels
 from ._json import clean
-from ._time import age_text, clock, iso_z, to_local
+from ._time import age_hours, age_text, clock, iso_z, to_local
 from .prices import SPP_WEST, comparable
 from .regions import CITIES, EVERYWHERE, LOWER_48, MAIN, MARKETS, REGIONS, BadQuestion, region_key
 
@@ -26,6 +26,7 @@ if TYPE_CHECKING:
 
 log = logging.getLogger("gridpulse.tools")
 
+LIVE = 2  # hours. An older reading doesn't belong in a ranking of now
 _REGION = "caiso (California), ercot (Texas), miso, pjm, nyiso (New York), isone (New England), spp or bpa (Pacific NW)"
 _LABEL = {key: REGIONS[key].label if key in REGIONS else key.title() for key in CITIES}  # also "Southeast"
 _CITIES = "; ".join(f"{_LABEL[key]}: {', '.join(city.name for city in cities)}" for key, cities in CITIES.items())
@@ -96,7 +97,7 @@ DEFINITIONS = [
             "What is generating power right now, in MW by fuel, with each fuel's share, batteries listed apart, and "
             "the renewable and carbon-free share. Readings are minutes old for caiso, ercot, miso, nyiso, spp and "
             "bpa, and about a day old for pjm, isone and the other regions: the result says which. Ask for more than "
-            "one hour to get hourly history as well."
+            "one hour to get hourly history as well. To compare regions, use get_renewable_summary."
         ),
         "input_schema": {
             "type": "object",
@@ -122,8 +123,9 @@ DEFINITIONS = [
     {
         "name": "get_renewable_summary",
         "description": (
-            "Ranks regions by renewable share of generation, with the carbon-free share (renewables plus nuclear), CO2 "
-            "per MWh and the largest fuel. Each region has its own reading time, so compare the ages before you rank."
+            "Ranks all regions by renewable share of generation in one call, with the carbon-free share (renewables "
+            "plus nuclear), CO2 per MWh and the largest fuel. Regions with a reading from now come first, and those "
+            "with only an old one (PJM, New England and the utilities) are listed apart."
         ),
         "input_schema": {
             "type": "object",
@@ -291,6 +293,12 @@ def _demand_everywhere(gp: GridPulse) -> dict:
         }
         if len(now)
         else None,
+        "largest_and_smallest_demand_of_all_18": [
+            {"region": REGIONS[row["iso"]].label, "demand_mw": _round(row["mw"])}
+            for row in now.iloc[[0, -1]].to_dict("records")
+        ]
+        if len(now)
+        else None,
         "lower_48_total": {
             "demand_gw": _round(total["mw"] / 1000, 1),
             "percent_of_record": total["percent_of_record"],
@@ -397,17 +405,25 @@ def _prices(gp: GridPulse, iso="all") -> dict:
                 entry["zones_note"] = f"{SPP_WEST} is a market of its own and is not in the average or the spread."
         markets.append(entry)
     markets.sort(key=lambda entry: -entry["average_price"])
-    result = {"units": "$/MWh", "markets": markets}
+    result = {
+        "what_this_is": "the newest prices only. Nothing here says what is typical, usual or high for the season",
+        "units": "$/MWh",
+        "markets": markets,
+    }
     missing = [REGIONS[k].label for k in MARKETS if k not in set(df["iso"])]
     if key == "all" and missing:
         result["missing"] = f"No price from {', '.join(missing)}: no key is set or the market did not answer."
     result["notes"] = (
-        "The average is over the zones or hubs listed and is not weighted by how much power each one uses. These are "
-        "the newest prices only. There is no history here, so nothing says whether they are high for the season."
+        "The average is over the zones or hubs listed and is not weighted by how much power each one uses."
     )
     try:
         gas = gp.market.henry_hub(10).iloc[-1]
-        result["natural_gas"] = {"henry_hub_usd_per_mmbtu": _round(gas["price_mmbtu"], 2), "day": _day(gas["date"])}
+        days = round(age_hours(gas["date"]) / 24)
+        result["natural_gas"] = {
+            "henry_hub_usd_per_mmbtu": _round(gas["price_mmbtu"], 2),
+            "day": _day(gas["date"]),
+            "age": f"a daily price, {days} days old",
+        }
     except (RuntimeError, IndexError):
         result["natural_gas"] = None
     return result
@@ -516,14 +532,19 @@ def _weather(gp: GridPulse) -> dict:
     try:
         warnings = [
             {
-                "region": REGIONS[row.iso].label,
-                "warning": row.event,
-                "states": row.states,
-                "areas": row.areas,
-                "until": clock(row.until, REGIONS[row.iso].tz),
-                "why_it_matters": row.why,
+                "warning": event,
+                "why_it_matters": rows["why"].iloc[0],
+                "only_in": [
+                    {
+                        "region": REGIONS[row.iso].label,
+                        "states": row.states,
+                        "areas": row.areas,
+                        "until": clock(row.until, REGIONS[row.iso].tz),
+                    }
+                    for row in rows.itertuples()
+                ],
             }
-            for row in gp.alerts().itertuples()
+            for event, rows in gp.alerts().groupby("event", sort=False)
         ]
     except RuntimeError as error:
         warnings = str(error)
@@ -540,17 +561,19 @@ def _renewables(gp: GridPulse, iso="all") -> dict:
     df = gp.renewable_summary(region_key(iso))
     if df.empty:
         return {"error": "No generation data is available right now"}
-    markets = df[df["iso"].isin(MARKETS)]
-    return {
-        # The table is sorted, highest share first
-        "highest": {"region": EVERYWHERE[df["iso"].iloc[0]].label, "renewable_percent": df["renewable_pct"].iloc[0]},
-        "highest_of_the_seven_markets": {
-            "region": EVERYWHERE[markets["iso"].iloc[0]].label,
-            "renewable_percent": markets["renewable_pct"].iloc[0],
-        }
-        if len(markets)
-        else None,
-        "regions": [
+    is_live = df["datetime"].map(age_hours) < LIVE
+    now = df[is_live] if is_live.any() else df
+
+    def highest(rows) -> dict | None:  # the table is sorted, highest share first
+        rows = rows.to_dict("records")
+        return (
+            {"region": EVERYWHERE[rows[0]["iso"]].label, "renewable_percent": rows[0]["renewable_pct"]}
+            if rows
+            else None
+        )
+
+    def listed(rows) -> list[dict]:
+        return [
             {
                 "region": EVERYWHERE[row.iso].label,
                 "kind": _kind(row.iso),
@@ -562,19 +585,26 @@ def _renewables(gp: GridPulse, iso="all") -> dict:
                 **_when(row.datetime, row.iso),
                 "source": row.source,
             }
-            for row in df.itertuples()
-        ],
+            for row in rows.itertuples()
+        ]
+
+    return {
+        "highest": highest(now),
+        "highest_of_the_seven_markets": highest(now[now["iso"].isin(MARKETS)]),
+        "regions_now": listed(df[is_live]),
+        "regions_with_old_readings_only": listed(df[~is_live]),
         "notes": "Shares of generation inside the region, without imports. Renewable means solar, wind, hydro, "
-        "geothermal and biomass. Readings that differ by hours are not a fair ranking: solar is near zero at night. "
+        "geothermal and biomass. Old readings don't belong in a ranking of now: solar is near zero at night. "
         "Each is one reading, not a typical, daily or yearly share. Hydro includes pumped storage in PJM and MISO.",
     }
 
 
 def _queue(gp: GridPulse, tech=None, iso=None, min_mw=0) -> dict:
-    df = gp.queue(iso=iso, tech=tech, min_mw=float(min_mw or 0))
+    df, asked = gp.queue(iso=iso, tech=tech, min_mw=float(min_mw or 0)), region_key(iso)
     coverage = [
         {"region": REGIONS[c["iso"]].label, **{k: c.get(k) for k in ("projects", "as_of", "problem") if c.get(k)}}
         for c in gp.projects.coverage()
+        if asked in ("all", c["iso"])
     ]
     if df.empty:
         return {
