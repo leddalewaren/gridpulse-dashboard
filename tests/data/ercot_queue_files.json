@@ -1,0 +1,60 @@
+{
+"ListDocsByRptTypeRes": {
+"DocumentList": [
+{
+"Document": {
+"ExpiredDate": "2033-10-31T23:59:59-05:00",
+"ILMStatus": "EXT",
+"SecurityStatus": "P",
+"ContentSize": "669942",
+"Extension": "xlsx",
+"ReportTypeID": "15933",
+"Prefix": "RPT",
+"FriendlyName": "GIS_Report_October2026",
+"ConstructedName": "RPT.00015933.0000000000000000.20261102.150249942.GIS_Report_October2026.xlsx",
+"DocID": "1293955078",
+"PublishDate": "2026-11-02T15:02:48-06:00",
+"ReportName": "GIS Report",
+"DUNS": "0000000000000000",
+"DocCount": "0"
+}
+},
+{
+"Document": {
+"ExpiredDate": "2033-12-05T23:59:59-06:00",
+"ILMStatus": "EXT",
+"SecurityStatus": "P",
+"ContentSize": "519161",
+"Extension": "xlsx",
+"ReportTypeID": "15933",
+"Prefix": "RPT",
+"FriendlyName": "Co-located_Battery_Identification_Report_November_2026",
+"ConstructedName": "RPT.00015933.0000000000000000.20261207.130252059.Co-located_Battery_Identification_Report_November_2026.xlsx",
+"DocID": "1307736201",
+"PublishDate": "2026-12-07T13:02:50-06:00",
+"ReportName": "GIS Report",
+"DUNS": "0000000000000000",
+"DocCount": "0"
+}
+},
+{
+"Document": {
+"ExpiredDate": "2033-11-29T23:59:59-06:00",
+"ILMStatus": "EXT",
+"SecurityStatus": "P",
+"ContentSize": "668667",
+"Extension": "xlsx",
+"ReportTypeID": "15933",
+"Prefix": "RPT",
+"FriendlyName": "GIS_Report_November2026",
+"ConstructedName": "RPT.00015933.0000000000000000.20261201.141857563.GIS_Report_November2026.xlsx",
+"DocID": "1305373207",
+"PublishDate": "2026-12-01T14:18:56-06:00",
+"ReportName": "GIS Report",
+"DUNS": "0000000000000000",
+"DocCount": "0"
+}
+}
+]
+}
+}

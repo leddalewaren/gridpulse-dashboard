@@ -1,113 +1,60 @@
-"""
-ISO New England LMP client.
+"""ISO New England: 5-minute prices for the eight load zones. Needs a free account.
 
-Free account: https://webservices.iso-ne.com/ → Register
-Store credentials in .env:
-    ISONE_USERNAME=your_email@example.com
-    ISONE_PASSWORD=your_password
-
-Covers 8 load zones across 6 states:
-    .Z.MAINE          → Maine
-    .Z.NEWHAMPSHIRE   → New Hampshire
-    .Z.VERMONT        → Vermont
-    .Z.CONNECTICUT    → Connecticut
-    .Z.RHODEISLAND    → Rhode Island
-    .Z.SEMASS         → Southeast Massachusetts
-    .Z.WCMASS         → West/Central Massachusetts
-    .Z.NEMASSBOST     → Northeast Mass + Boston
+Register at https://webservices.iso-ne.com/ and set ISONE_USERNAME and ISONE_PASSWORD in .env.
 """
+
+from __future__ import annotations
 
 import pandas as pd
-from typing import Optional
-from ._http import RetryClient
 
-BASE = "https://webservices.iso-ne.com/api/v1.1"
+from . import prices
+from ._cache import Cache
+from ._http import Source, SourceError, readable
 
-# Pretty names for the 8 ISO-NE load zones
-ZONE_NAMES = {
-    ".Z.MAINE":        "Maine",
+URL = "https://webservices.iso-ne.com/api/v1.1/fiveminutelmp/current"
+
+ZONES = {
+    ".Z.MAINE": "Maine",
     ".Z.NEWHAMPSHIRE": "New Hampshire",
-    ".Z.VERMONT":      "Vermont",
-    ".Z.CONNECTICUT":  "Connecticut",
-    ".Z.RHODEISLAND":  "Rhode Island",
-    ".Z.SEMASS":       "SE Massachusetts",
-    ".Z.WCMASS":       "W/C Massachusetts",
-    ".Z.NEMASSBOST":   "NE Mass + Boston",
+    ".Z.VERMONT": "Vermont",
+    ".Z.CONNECTICUT": "Connecticut",
+    ".Z.RHODEISLAND": "Rhode Island",
+    ".Z.SEMASS": "Southeast Massachusetts",
+    ".Z.WCMASS": "West and Central Massachusetts",
+    ".Z.NEMASSBOST": "Northeast Massachusetts and Boston",
 }
 
-# States that map to ISO-NE and which zones are most relevant to them
-STATE_ZONES = {
-    "ME": [".Z.MAINE"],
-    "NH": [".Z.NEWHAMPSHIRE"],
-    "VT": [".Z.VERMONT"],
-    "CT": [".Z.CONNECTICUT"],
-    "RI": [".Z.RHODEISLAND"],
-    "MA": [".Z.SEMASS", ".Z.WCMASS", ".Z.NEMASSBOST"],
-}
+_prices_cache = Cache(ttl=60)
 
 
-class ISONEClient:
-    """ISO New England LMP and grid data client."""
+class ISONEClient(Source):
+    name = "ISO-NE"
 
     def __init__(self, username: str, password: str):
-        self._auth = (username, password)
-        self._http = RetryClient(
-            timeout=30,
-            auth=(username, password),
-            headers={"User-Agent": "GridPulse/0.1", "Accept": "application/json"},
-        )
+        super().__init__(auth=(username, password), headers={"Accept": "application/json"})
 
-    def lmp(self) -> pd.DataFrame:
-        """
-        Current 5-minute LMP for all 8 ISO-NE load zones.
+    def prices(self) -> pd.DataFrame:
+        return _prices_cache.get("rt", readable(self.name, self._prices))
 
-        Returns columns: zone, zone_name, lmp, energy, congestion, loss, iso
-        """
+    def _prices(self) -> pd.DataFrame:
         try:
-            resp = self._http.get(f"{BASE}/fiveminutelmp/current")
-            data = resp.json()
-        except Exception as e:
-            raise RuntimeError(f"ISO-NE API error: {e}") from e
-
-        # Response structure: {"FiveMinLmps": {"FiveMinLmp": [...]}}
-        raw = data.get("FiveMinLmps", {}).get("FiveMinLmp", [])
-        if isinstance(raw, dict):
-            raw = [raw]
-
-        rows = []
-        for item in raw:
-            loc = item.get("Location", {})
-            zone_id = loc.get("$", "")          # zone name is in the "$" key
-            loc_type = loc.get("@LocType", "")
-            if loc_type != "LOAD ZONE":
-                continue  # skip HUB and individual nodes, keep only load zones
-            rows.append({
-                "zone":       zone_id,
-                "zone_name":  ZONE_NAMES.get(zone_id, zone_id),
-                "lmp":        round(float(item.get("LmpTotal", 0) or 0), 2),
-                "energy":     round(float(item.get("EnergyComponent", 0) or 0), 2),
-                "congestion": round(float(item.get("CongestionComponent", 0) or 0), 2),
-                "loss":       round(float(item.get("LossComponent", 0) or 0), 2),
-                "iso":        "isone",
-            })
-
-        return pd.DataFrame(rows)
-
-    def lmp_for_state(self, state: str) -> pd.DataFrame:
-        """Filter LMP data to zones relevant for a given state (2-letter code)."""
-        df = self.lmp()
-        if df.empty:
-            return df
-        relevant = STATE_ZONES.get(state.upper(), [])
-        if not relevant:
-            return df  # return all zones if state not mapped
-        return df[df["zone"].isin(relevant)].reset_index(drop=True)
-
-    def close(self):
-        self._http.close()
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *args):
-        self.close()
+            rows = self._http.get(URL).json().get("FiveMinLmps", {}).get("FiveMinLmp", [])
+        except SourceError as error:
+            if error.status in (401, 403):
+                raise SourceError("ISO-NE", "refused the username or password in .env", error.status) from None
+            raise
+        out = [
+            {
+                "datetime": pd.to_datetime(row["BeginDate"], utc=True).tz_localize(None) + pd.Timedelta(minutes=5),
+                "zone": ZONES[row["Location"]["$"]],
+                "lmp": row.get("LmpTotal"),
+                "energy": row.get("EnergyComponent"),
+                "congestion": row.get("CongestionComponent"),
+                "loss": row.get("LossComponent"),
+            }
+            for row in ([rows] if isinstance(rows, dict) else rows)
+            if (row.get("Location") or {}).get("$") in ZONES  # the answer also has a hub and single plants
+        ]
+        if not out:
+            raise SourceError("ISO-NE", "sent no prices")
+        return prices.table(out, "isone", "real-time, 5-min")

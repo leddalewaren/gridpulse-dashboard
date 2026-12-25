@@ -1,368 +1,178 @@
-"""
-Extended US grid demand forecast.
+"""GridPulse's own forecast of hourly electricity demand, up to 48 hours ahead.
 
-Model: Seasonal Naive + Trend + Temperature  (seasonal_trend_temp_v1)
-──────────────────────────────────────────────────────────────────────
-1. Day-of-week × hour-of-day demand profile from EIA actual data.
-   Age-weighted (τ = 7 days) so recent readings dominate stale ones.
-   Last 3 hours are dropped (EIA has a 1-2h reporting lag so the
-   most-recent operator counts are always incomplete).
-   Hours with <25 % of the rolling median are removed to prevent
-   partial-coverage hours from poisoning profile bins.
+It is a regression, refitted every time from the newest data:
 
-2. 3-day trend ratio vs same window 1 week prior, clamped to ±15 %.
-   Captures heatwave ramps, holiday troughs, weather-driven shifts.
+1. Take the last 56 days of demand, and the weather over the same days: the average of two to five large cities
+   in the region. The Lower 48 total uses these averages of all eight regions, and of the Southeast and Florida.
+2. Explain demand by three things: the hour of the day, the kind of day (workday, Saturday, or Sunday and
+   holiday), and the weather. Weather means how cold or hot it is now, was in the last 12 hours and in the
+   last two days, because buildings cool down and heat up slowly. It also means sunlight, because solar
+   panels on roofs lower what the grid has to deliver. Recent days count more than old ones. Nine days a
+   year, such as Thanksgiving, also follow a curve learned from past years (see holidays.py).
+3. Put the weather forecast into that formula to get the coming hours.
+4. Correct it by how far the formula has just been off. The miss of the last hour counts fully at first and
+   fades out over the next hours. What stays is part of yesterday's miss, above all at the same hour.
 
-3. Population-weighted temperature scaling.  Two sources (in priority):
-   a. Congestion forecast (congestion_df) — 24 h ahead per ISO.
-   b. 72-h Open-Meteo weather forecast (weather_df) — fills hours 25-36
-      and the EIA reporting-lag window between actual data end and now.
-   Comfort zone 55–72 °F.  Outside: +0.7 %/°F heating, +1.0 %/°F cooling.
-
-Predictions start from (last clean actual demand hour + 1 h), which covers
-the EIA reporting-lag gap AND the full future window.  This lets the chart
-connect the AI line directly to the actual demand line with no gap.
-
+How good it is has been measured with `scripts/backtest.py`, and the result is in backtest.json.
 """
 
-import datetime
-from typing import Optional
+from __future__ import annotations
+
+import json
+from functools import lru_cache
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
 
-# ── ISO population weights (≈ share of US residential / commercial load) ────
-ISO_POP_WEIGHT: dict[str, float] = {
-    "nyiso": 0.13,
-    "caiso": 0.17,
-    "ercot": 0.13,
-    "pjm":   0.22,
-    "miso":  0.14,
-    "isone": 0.07,
-    "spp":   0.06,
-    "bpa":   0.04,
-    "soco":  0.04,
-    "tva":   0.03,
-    "duk":   0.02,
-    "fpl":   0.03,
-    "fpc":   0.01,
-}
+from . import holidays
 
-# ── Temperature demand-response parameters ───────────────────────────────────
-_COMFORT_LO = 55.0   # °F — heating ramps below this
-_COMFORT_HI = 72.0   # °F — cooling ramps above this
-_HEAT_RESP  = 0.007  # fractional demand increase per °F below _COMFORT_LO
-_COOL_RESP  = 0.010  # fractional demand increase per °F above _COMFORT_HI
+DAYS = 56  # how much history the regression sees
+HALF_LIFE = 28  # days after which an hour counts half as much
+MOST_HOURS = 48
+
+# Below the first temperature people heat, above the second they cool. The outer pair lets the effect of
+# real cold and real heat be stronger. In °F.
+COMFORT = ((60, 65), (45, 78))
+AVERAGES = (1, 12, 48)  # temperature now, and its average over the last 12 and 48 hours
+SHRINK = 0.1  # keeps the regression from reading too much into a few odd hours
+
+_BACKTEST = Path(__file__).with_name("backtest.json")
 
 
-def _temp_multiplier(temp_f: float) -> float:
-    if temp_f > _COMFORT_HI:
-        return 1.0 + (temp_f - _COMFORT_HI) * _COOL_RESP
-    if temp_f < _COMFORT_LO:
-        return 1.0 + (_COMFORT_LO - temp_f) * _HEAT_RESP
-    return 1.0
+def _local(times: pd.DatetimeIndex, tz: str) -> pd.DatetimeIndex:
+    """The hour on the local clock that each row stands for. `times` are UTC and mark the end of the hour."""
+    return (times - pd.Timedelta(hours=1)).tz_localize("UTC").tz_convert(tz).tz_localize(None).floor("h")
 
 
-# ── Profile building ─────────────────────────────────────────────────────────
+def _day_off(local: pd.DatetimeIndex) -> np.ndarray:
+    days = local.normalize()
+    return np.asarray(days.day_of_week == 6) | holidays.is_day_off(days)
 
-def _build_profile(hourly: pd.Series) -> tuple[dict, dict, float]:
+
+def _features(times: pd.DatetimeIndex, temps: pd.DataFrame, sun: pd.DataFrame, tz: str) -> np.ndarray:
+    """One row per hour."""
+    local = _local(times, tz)
+    hour_of_day = np.asarray(local.hour)
+    sunday = holidays.fading(_day_off, local)
+    saturday = holidays.fading(lambda t: np.asarray(t.day_of_week == 5) & ~_day_off(t), local)
+    hour = np.eye(24)[hour_of_day]
+    # Weekends get their own daily curve on top of the common one, held closer to it by the smaller scale
+    columns = [hour, 0.6 * hour * saturday[:, None], 0.6 * hour * sunday[:, None], sun.reindex(times).to_numpy() / 500]
+
+    def cold_and_hot(values: np.ndarray, low: float, high: float) -> list[np.ndarray]:
+        return [np.clip(low - values, 0, None) / 20, np.clip(values - high, 0, None) / 20]
+
+    every_hour = pd.date_range(temps.index.min(), temps.index.max(), freq="h")
+    temps = temps.reindex(every_hour).interpolate(limit=6)
+    for hours in AVERAGES:
+        average = temps.rolling(hours, min_periods=1).mean().reindex(times).to_numpy()
+        for low, high in COMFORT:
+            columns += cold_and_hot(average, low, high)
+    # Heat at 5 PM moves demand more than the same heat at 5 AM, so each quarter of the day has its own slope
+    typical = temps.rolling(3, min_periods=1).mean().reindex(times).mean(axis=1).to_numpy()
+    for quarter in range(4):
+        now = hour_of_day // 6 == quarter
+        columns += [(part * now)[:, None] for part in cold_and_hot(typical, *COMFORT[0])]
+    return np.hstack(columns)
+
+
+def forecast(
+    demand: pd.Series,
+    temps: pd.DataFrame,
+    sun: pd.DataFrame,
+    tz: str,
+    until: pd.Timestamp,
+    curves: dict[str, list[float]] | None = None,
+) -> pd.Series:
     """
-    Returns (hour_profile, dow_scales, global_avg).
+    Expected demand in MW for every hour after the last one in `demand`, up to `until`.
 
-    hour_profile : hour (0-23) → age-weighted mean GW across ALL available days.
-                   Each bin has ~7 samples (one per day in the window), giving
-                   a stable, smooth baseline — vs the 168-bin (dow × hour) matrix
-                   which has only 1 sample per bin and produces a jagged curve.
-
-    dow_scales   : day-of-week (0=Mon) → multiplier relative to weekly mean.
-                   Applied on top of hour_profile to capture Mon-vs-Sat patterns
-                   without sacrificing smoothness.
-
-    global_avg   : overall mean GW — final fallback.
-
-    Age-weighting: exp(-age_days / 7) — values from 7 days ago carry ~37 % of
-    today's weight, preventing stale holiday anomalies from dominating.
+    demand : MW by hour, UTC, each time marking the end of its hour. Gaps are fine.
+    temps  : °F by hour, UTC, reaching from the first day of demand to `until`. One column, or one per region
+             for a total.
+    sun    : sunlight in W/m², in the same shape.
+    tz     : the clock people live by, because demand follows it.
+    curves : what special days do to demand. Only scripts/holidays.py gives its own, to learn them.
     """
-    df = hourly.reset_index()
-    df.columns = ["dt", "gw"]
-    df["dow"]  = df["dt"].dt.dayofweek
-    df["hour"] = df["dt"].dt.hour
+    curves = holidays.stored_curves() if curves is None else curves
+    demand = demand.dropna().sort_index()
+    demand = demand[demand > 0]
+    if len(demand) < 24 * 14:
+        raise ValueError("The forecast needs at least 14 days of demand")
+    last = demand.index[-1]
+    demand = demand[demand.index > last - pd.Timedelta(days=DAYS)]
+    ahead = pd.date_range(last + pd.Timedelta(hours=1), until, freq="h")
+    if len(demand) < 24 * 14 or ahead.empty:
+        raise ValueError("The forecast needs at least 14 days of demand, and an hour to come")
+    past, future = _features(demand.index, temps, sun, tz), _features(ahead, temps, sun, tz)
+    if np.isnan(past).any() or np.isnan(future).any():
+        raise ValueError("The forecast needs the weather for every hour")
 
-    latest = df["dt"].max()
-    df["age_d"]  = (latest - df["dt"]).dt.total_seconds() / 86400.0
-    df["weight"] = np.exp(-df["age_d"] / 7.0)
+    # Weighted ridge regression on the logarithm of demand, so effects are percentages. What special days are
+    # known to do is taken out first and put back at the end, or a Thanksgiving would bend every Sunday after it
+    target = np.log(demand.to_numpy(float)) - holidays.effect(_local(demand.index, tz), curves)
+    middle = target.mean()
+    age_days = np.asarray((last - demand.index) / pd.Timedelta(days=1))
+    weight = np.sqrt(0.5 ** (age_days / HALF_LIFE))[:, None]
+    size = past.shape[1]
+    left = np.vstack([past * weight, np.sqrt(SHRINK) * np.eye(size)])
+    right = np.concatenate([(target - middle) * weight[:, 0], np.zeros(size)])
+    effect = np.linalg.lstsq(left, right, rcond=None)[0]
 
-    # Hour profile: ~7 samples per bin (one per day in the window)
-    hour_profile: dict[int, float] = {}
-    for hour, grp in df.groupby("hour"):
-        w = grp["weight"]
-        hour_profile[int(hour)] = float((grp["gw"] * w).sum() / w.sum())
-
-    # Day-of-week scaling: ratio of each dow's mean to the overall mean
-    dow_means: dict[int, float] = {}
-    for dow, grp in df.groupby("dow"):
-        w = grp["weight"]
-        dow_means[int(dow)] = float((grp["gw"] * w).sum() / w.sum())
-
-    all_dow_mean = float(np.mean(list(dow_means.values()))) if dow_means else 1.0
-    dow_scales = {d: v / all_dow_mean for d, v in dow_means.items()}
-
-    return hour_profile, dow_scales, float(hourly.mean())
+    # Step 4: what the formula has just missed
+    missed = pd.Series(target - middle - (past * effect).sum(axis=1), index=demand.index)
+    recent = missed.reindex(pd.date_range(last - pd.Timedelta(hours=23), last, freq="h"))
+    recent = recent.fillna(missed.iloc[-24:].mean()).to_numpy()
+    # The miss at each hour of the day, averaged with the two hours on either side. The day is treated as a
+    # circle, so there is no jump where the newest hour meets the one from a day earlier
+    by_hour = np.mean([np.roll(recent, shift) for shift in range(-2, 3)], axis=0)
+    steps = np.arange(len(ahead))
+    lasting = 0.4 * by_hour[steps % 24] + 0.4 * recent.mean()
+    correction = lasting + (missed.iloc[-1] - lasting[0]) * np.exp(-steps / 8)
+    expected = middle + (future * effect).sum(axis=1) + correction + holidays.effect(_local(ahead, tz), curves)
+    return pd.Series(np.exp(expected), index=ahead, name="mw")
 
 
-# ── Demand series from EIA data ──────────────────────────────────────────────
+# ── What the backtest found ──────────────────────────────────────────────────
 
-def _hourly_gw(demand_df: pd.DataFrame) -> tuple[pd.Series, pd.Series]:
+
+@lru_cache
+def backtest() -> dict:
+    """The stored result of scripts/backtest.py, or an empty dict if it hasn't been run."""
+    return json.loads(_BACKTEST.read_text()) if _BACKTEST.exists() else {}
+
+
+def likely_range(region: str, hours_ahead: float) -> float:
+    """Half the width of the range that held the true value 8 times out of 10, as a share: 0.05 is ±5%."""
+    row = backtest().get("regions", {}).get(region, {})
+    return row.get("range_80_day_1" if hours_ahead <= 24 else "range_80_day_2", 10.0) / 100
+
+
+def operator_gap(region: str) -> float | None:
     """
-    EIA demand rows → (clean_hourly, raw_hourly) both as GW Series (UTC-indexed).
+    How far the operator's own forecast is from the demand in percent, if that is more than 5.
 
-    clean_hourly : drops last 3 hours (EIA lag) and low-coverage outliers.
-                   Used for profile building and trend computation.
-    raw_hourly   : all available hours, unfiltered.
-                   Used for the state correction anchor — reflects the most
-                   recent actual demand the JS will display as the connector.
+    A gap that large doesn't mean a bad forecast. It means that EIA's demand and the operator's forecast don't
+    measure the same thing there, so comparing them would mislead. None means they can be compared.
     """
-    actual = demand_df[
-        demand_df["type"].str.contains("demand", case=False, na=False)
-        & ~demand_df["type"].str.contains("forecast", case=False, na=False)
-    ].copy()
-
-    if actual.empty:
-        empty = pd.Series(dtype=float)
-        return empty, empty
-
-    if not pd.api.types.is_datetime64_any_dtype(actual["datetime"]):
-        actual["datetime"] = pd.to_datetime(actual["datetime"], errors="coerce")
-
-    actual["_h"] = actual["datetime"].dt.floor("h")
-    raw_hourly = (
-        actual.groupby("_h")["mw"].sum() / 1000.0
-    ).sort_index()
-
-    # Clean version for profile / trend
-    clean = raw_hourly.copy()
-    if len(clean) > 3:
-        clean = clean.iloc[:-3]
-    if len(clean) >= 8:
-        rolling_med = clean.rolling(24, min_periods=6, center=True).median()
-        clean = clean[clean >= rolling_med * 0.25]
-
-    return clean, raw_hourly
+    apart = backtest().get("operators_apart", {}).get(region)
+    return apart if apart is not None and apart > 5 else None
 
 
-# ── Trend ────────────────────────────────────────────────────────────────────
-
-def _trend_ratio(hourly: pd.Series, now: datetime.datetime) -> float:
-    """
-    Recent 3-day mean vs same 3-day window one week prior.  Clamped ±15 %.
-    """
-    t_recent = now - datetime.timedelta(days=3)
-    t_prior_s = now - datetime.timedelta(days=10)
-    t_prior_e = now - datetime.timedelta(days=7)
-
-    recent = hourly[hourly.index >= t_recent].mean()
-    prior  = hourly[(hourly.index >= t_prior_s) & (hourly.index < t_prior_e)].mean()
-
-    if pd.isna(recent) or pd.isna(prior) or prior <= 0:
-        return 1.0
-    return float(np.clip(recent / prior, 0.85, 1.15))
-
-
-# ── Temperature lookup ───────────────────────────────────────────────────────
-
-def _build_temp_map(
-    congestion_df: Optional[pd.DataFrame],
-    weather_df: Optional[pd.DataFrame],
-) -> dict[datetime.datetime, float]:
-    """
-    Build {naive-UTC-hour: population-weighted avg temp_f} from up to two
-    temperature data sources.
-
-    congestion_df: columns [iso, time, temp_f] — local-time hours, 24 h ahead
-    weather_df:    columns [iso, time, temp_f] — local-time hours, 72 h ahead
-
-    Both use local time for 'time'.  We strip tz info and use the hour value
-    as a rough proxy for system hour (averaging across time zones washes out
-    the ±3 h spread for a bulk-scaling purpose).
-    """
-    temp_map: dict[datetime.datetime, float] = {}
-
-    def _ingest(df: Optional[pd.DataFrame]) -> None:
-        if df is None or df.empty:
-            return
-        try:
-            df = df.copy()
-            time_col = "time" if "time" in df.columns else "datetime"
-            if not pd.api.types.is_datetime64_any_dtype(df[time_col]):
-                df[time_col] = pd.to_datetime(df[time_col], errors="coerce")
-            df["_h"]  = df[time_col].dt.floor("h").dt.tz_localize(None)
-            df["_wt"] = df["iso"].map(ISO_POP_WEIGHT).fillna(0.03)
-            for h, grp in df.groupby("_h"):
-                if h not in temp_map:  # first source wins per hour
-                    temps = grp["temp_f"].dropna()
-                    wts   = grp.loc[temps.index, "_wt"]
-                    if len(temps):
-                        temp_map[h] = float((temps * wts).sum() / wts.sum())
-        except Exception:
-            pass
-
-    _ingest(congestion_df)   # priority: congestion forecast (24 h)
-    _ingest(weather_df)      # fallback: 72-h Open-Meteo data
-
-    return temp_map
-
-
-# ── Main prediction function ─────────────────────────────────────────────────
-
-def predict(
-    demand_df: pd.DataFrame,
-    congestion_df: Optional[pd.DataFrame] = None,
-    weather_df: Optional[pd.DataFrame] = None,
-    extend_hours: int = 36,
-    now: Optional[datetime.datetime] = None,
-) -> list[dict]:
-    """
-    Build extended load forecast starting from the last clean actual demand
-    hour through ``extend_hours`` hours ahead.
-
-    Predictions start from (last_actual_hour + 1 h), not from ``now``, so the
-    AI line connects directly to the actual demand line with no gap.
-
-    Parameters
-    ----------
-    demand_df    : EIA DataFrame [datetime, iso, type, mw]  (all types mixed)
-    congestion_df: Congestion forecast DataFrame [iso, time, temp_f]  24 h
-    weather_df   : Open-Meteo forecast DataFrame [iso, time, temp_f]  72 h
-    extend_hours : total hours to predict ahead of last actual data
-    now          : UTC reference for trend computation (defaults to utcnow)
-
-    Returns
-    -------
-    List of dicts: {datetime, gw, model, trend, temp_f, temp_scale}
-    where datetime is ISO-8601 UTC (T...:00:00 on the hour).
-    """
-    if demand_df.empty:
-        return []
-
-    if now is None:
-        now = datetime.datetime.utcnow().replace(minute=0, second=0, microsecond=0)
-
-    # ── Clean historical series ───────────────────────────────────────────
-    hourly, raw_hourly = _hourly_gw(demand_df)
-    if len(hourly) < 24:
-        return []
-
-    # Predictions start from last clean actual hour (covers EIA lag gap).
-    actual_end: datetime.datetime = hourly.index[-1].to_pydatetime()  # type: ignore[union-attr]
-
-    # Anchor for state correction: most recent RAW demand (what the JS will
-    # display as the connector point on the actual-demand line).
-    anchor_gw: Optional[float] = float(raw_hourly.iloc[-1]) if not raw_hourly.empty else None
-    anchor_dt: Optional[datetime.datetime] = (
-        raw_hourly.index[-1].to_pydatetime() if not raw_hourly.empty else None  # type: ignore[union-attr]
+def typical_error(region: str = "us48") -> str:
+    """One sentence about how far off the forecast usually is."""
+    result = backtest()
+    row = result.get("regions", {}).get(region)
+    if not row:
+        return "The error of this forecast has not been measured."
+    text = (
+        f"In a backtest on {result['moments']} moments from {result['from']} to {result['to']}, the forecast was off "
+        f"by {row['error_day_1']}% on average for the first 24 hours and {row['error_day_2']}% for the next 24. "
+        f"Assuming the same as the day before would have been off by {row['yesterday_day_1']}% and "
+        f"{row['yesterday_day_2']}%."
     )
-
-    # ── Profile ───────────────────────────────────────────────────────────
-    # hour_profile: stable, 7 samples/bin (vs 1-sample 168-bin matrix)
-    # dow_scales: day-of-week multiplier on top of the smooth hourly curve
-    hour_profile, dow_scales, global_avg = _build_profile(hourly)
-
-    # ── Trend ─────────────────────────────────────────────────────────────
-    trend = _trend_ratio(hourly, now)
-
-    # ── Temperature ───────────────────────────────────────────────────────
-    temp_map = _build_temp_map(congestion_df, weather_df)
-
-    # ── Generate raw predictions ──────────────────────────────────────────
-    raw_gw: list[float] = []
-    meta: list[dict] = []
-
-    for h in range(extend_hours):
-        t = actual_end + datetime.timedelta(hours=h + 1)
-
-        # Smooth baseline: hour-of-day mean × day-of-week scale
-        base_gw = (hour_profile.get(t.hour) or global_avg) * dow_scales.get(t.weekday(), 1.0)
-
-        t_naive = t.replace(tzinfo=None)
-        temp_f  = temp_map.get(t_naive)
-        tscale  = _temp_multiplier(temp_f) if temp_f is not None else 1.0
-
-        raw_gw.append(float(base_gw) * trend * tscale)
-        meta.append({
-            "datetime":   t.strftime("%Y-%m-%dT%H:00:00"),
-            "model":      "seasonal_trend_temp_v1",
-            "trend":      round(trend, 4),
-            "temp_f":     round(temp_f, 1) if temp_f is not None else None,
-            "temp_scale": round(tscale, 4),
-        })
-
-    # ── Gaussian smooth (σ ≈ 1.5 h) to remove residual bin-to-bin noise ──
-    # 7-point kernel keeps the daily cycle intact while smoothing out hour-to-hour
-    # jitter from day-of-week scaling and temperature variation.
-    if len(raw_gw) >= 7:
-        sigma = 1.5
-        k = np.arange(-3, 4)
-        kernel = np.exp(-0.5 * (k / sigma) ** 2)
-        kernel /= kernel.sum()
-        gw_arr = np.array(raw_gw)
-        padded = np.pad(gw_arr, 3, mode="edge")
-        smoothed = np.convolve(padded, kernel, mode="valid")
-    else:
-        smoothed = np.array(raw_gw)
-
-    # ── State correction: anchor to actual demand at the visible connection ──
-    # The model predicts the historical *average* for each hour; actual demand
-    # may differ significantly (holiday, heatwave, demand-response event, etc.).
-    # Without correction, the AI line jumps to a different level the moment
-    # the ISO forecast ends.
-    #
-    # Anchor: the most recent RAW EIA demand value (anchor_gw, anchor_dt).
-    # This is the same timestamp the JS uses as the cyan-line connector point.
-    # We ensure the model prediction at anchor_dt equals anchor_gw exactly
-    # (correction = 1.0 at that hour), then fade exponentially back to the
-    # free-running model baseline over the next 8 hours.
-    if anchor_gw is not None and anchor_dt is not None and anchor_gw > 0:
-        # anchor_lag_h: how many hours from actual_end to anchor_dt
-        anchor_lag_h = int(round((anchor_dt - actual_end).total_seconds() / 3600))
-        anchor_idx = anchor_lag_h - 1  # 0-based index into smoothed[]
-
-        # Use the SMOOTHED value at anchor (not the raw hour-profile value).
-        # Raw and smoothed can differ because Gaussian smoothing blends in
-        # neighboring peak hours, biasing the anchor-hour value upward.
-        if 0 <= anchor_idx < len(smoothed) and smoothed[anchor_idx] > 0:
-            corr_ratio = float(np.clip(anchor_gw / smoothed[anchor_idx], 0.70, 1.30))
-            fade_tau = 8.0
-            for i in range(len(smoothed)):
-                h_from_anchor = (i + 1) - anchor_lag_h
-                # Full correction in gap zone (before anchor); exponential fade after
-                fade = 1.0 if h_from_anchor <= 0 else float(np.exp(-h_from_anchor / fade_tau))
-                smoothed[i] *= 1.0 + (corr_ratio - 1.0) * fade
-
-            # ── Velocity (slope) correction ───────────────────────────────────
-            # State correction above matches LEVEL but not slope.  When actual
-            # demand is ramping fast (afternoon peak) or dropping fast (morning
-            # trough), the AI line kinks at the handoff because the seasonal
-            # model predicts the historical average slope, not the live one.
-            #
-            # Fix: fit a slope to the last 3 raw EIA hours, compare to the
-            # model slope at anchor, and inject: slope_delta * h * exp(-h/tau).
-            # This function is 0 at h=0 (no level bump), carries derivative
-            # slope_delta at h=0+, and decays to near-zero by h ≈ 3·tau.
-            if anchor_idx + 1 < len(smoothed) and len(raw_hourly) >= 3:
-                recent_raw = raw_hourly.iloc[-3:]
-                actual_slope = float(np.polyfit(range(3), recent_raw.values, 1)[0])
-                actual_slope = float(np.clip(actual_slope, -40.0, 40.0))
-                model_slope  = float(smoothed[anchor_idx + 1] - smoothed[anchor_idx])
-                slope_delta  = actual_slope - model_slope
-                tau_v = 1.5  # h — correction fades to ~5 % by h ≈ 6–7 h
-                for i in range(len(smoothed)):
-                    h_fa = (i + 1) - anchor_lag_h
-                    if h_fa > 0:
-                        vel_corr = slope_delta * h_fa * float(np.exp(-h_fa / tau_v))
-                        smoothed[i] = float(np.clip(smoothed[i] + vel_corr, 50.0, 800.0))
-
-    results = [
-        {**m, "gw": round(float(smoothed[i]), 2)}
-        for i, m in enumerate(meta)
-    ]
-    return results
+    if operator_gap(region) is None:
+        whose = "The operators' own forecasts were" if region == "us48" else "The operator's own forecast was"
+        text += f" {whose} off by {row['operators_day_1']}% on the first day."
+    return text

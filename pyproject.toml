@@ -1,35 +1,56 @@
 [build-system]
-requires = ["setuptools>=42", "wheel"]
+requires = ["setuptools>=61"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "gridpulse"
-version = "0.1.0"
-description = "Grid intelligence platform — real-time data from all major US ISOs"
+version = "0.2.0"
+description = "The U.S. power grid on one page, with an agent you can ask questions in plain English"
+readme = "README.md"
 authors = [{name = "GridPulse"}]
 requires-python = ">=3.10"
+# Upper limits on the libraries that have broken this project before with a new major version
 dependencies = [
-    "anthropic>=0.40",
+    "anthropic>=2,<3",
+    "click>=8.1",
+    "fastapi>=0.115",
     "httpx>=0.27",
-    "pandas>=2.0",
-    "pydantic>=2.0",
-    "python-dotenv>=1.0",
-    "click>=8.0",
-    "fastapi>=0.110",
-    "uvicorn[standard]>=0.29",
     "jinja2>=3.1",
-    "plotly>=5.0",
-    "python-dateutil>=2.8",
-    "pytz>=2024.1",
     "openpyxl>=3.1",
-    "aiofiles>=23.0",
-    "tenacity>=8.0",
-    "rich>=13.0",
+    "pandas>=2.2,<4",
+    "python-dotenv>=1.0",
+    "rich>=13.7",
+    "tzdata>=2024.1; platform_system == 'Windows'",
+    "uvicorn>=0.30",
 ]
 
 [project.scripts]
 gridpulse = "gridpulse.cli:main"
 
+[dependency-groups]
+dev = ["pytest>=8", "ruff>=0.9"]
+
+[tool.setuptools]
+package-dir = {"" = "."}  # without it, `pip install -e .` prints a warning that looks like a failure
+
 [tool.setuptools.packages.find]
-where = ["."]
-include = ["gridpulse*"]
+include = ["gridpulse*", "web*"]
+
+[tool.setuptools.package-data]
+gridpulse = ["backtest.json", "holidays.json", "data/*.csv"]
+web = ["templates/*", "static/*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-q"
+
+[tool.ruff]
+line-length = 120
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP"]
+ignore = ["E731"]       # a short lambda with a name is fine
+
+[tool.ruff.lint.per-file-ignores]
+"web/app.py" = ["E402"]  # it finds the package next door first, so that `python web/app.py` works

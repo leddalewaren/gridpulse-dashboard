@@ -1,0 +1,615 @@
+"""The grid operators' own feeds: prices and generation, minutes old.
+
+The samples in tests/data are real answers from the evening of December 24, 2026, cut down to a few rows. The
+right numbers were added up by hand from those files, or they come from another page of the same operator. PJM
+and New England need an account, so their answers are written by hand after their public documentation:
+PJM's "Data Miner 2 API guide" and https://webservices.iso-ne.com/docs/v1.1/.
+"""
+
+import io
+import json
+import sys
+import threading
+import zipfile
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any, NamedTuple
+
+import pandas as pd
+import pytest
+
+from gridpulse import fuels, prices
+from gridpulse._cache import Cache
+from gridpulse._http import SourceError
+from gridpulse.bpa import BPAClient
+from gridpulse.caiso import CAISOClient
+from gridpulse.ercot import ERCOTClient
+from gridpulse.isone import ISONEClient
+from gridpulse.miso import MISOClient
+from gridpulse.nyiso import NYISOClient
+from gridpulse.pjm import PJMClient
+from gridpulse.spp import SPPClient
+
+DATA = Path(__file__).parent / "data"
+T = pd.Timestamp
+
+
+def sample(name):
+    return (DATA / name).read_bytes()
+
+
+def zipped(content, name="20261224_PRC_INTVL_LMP_RTM_v3.csv"):
+    file = io.BytesIO()
+    with zipfile.ZipFile(file, "w") as archive:
+        archive.writestr(name, content)
+    return file.getvalue()
+
+
+def pjm(*days, zones=("PSEG", "COMED"), versions=(0,)):
+    """PJM's hourly prices for some days, by hand. A zone costs $30 at midnight and one dollar more every hour.
+
+    `versions` are corrections in dollars. The guide says: "LMP data is versioned. Set parameter
+    'row_is_current' to 'true' to retrieve latest version data only."
+    """
+
+    def answer(request):
+        asked = dict(request.url.params)
+        day, newest_only = asked["datetime_beginning_ept"], asked.get("row_is_current", "").lower() == "true"
+        rows = [
+            {
+                "datetime_beginning_ept": f"{day}T{hour:02}:00:00",
+                "pnode_name": zone,
+                "type": "ZONE",
+                "system_energy_price_rt": 28.0 + hour,
+                "total_lmp_rt": 30.0 + hour + correction,
+                "congestion_price_rt": 1.5 + correction,
+                "marginal_loss_price_rt": 0.5,
+                "row_is_current": number == len(versions),
+                "version_nbr": number,
+            }
+            for hour in range(24)
+            for zone in zones
+            for number, correction in enumerate(versions, 1)
+            if day in days and (number == len(versions) or not newest_only)
+        ]
+        return {"links": [], "items": rows, "searchSpecification": {}, "totalRows": len(rows)}
+
+    return answer
+
+
+def new_england(*places):
+    """New England's five-minute prices, by hand: (place, price, energy, congestion, loss)."""
+    rows = [
+        {
+            "BeginDate": "2026-12-24T21:00:00.000-05:00",
+            "Location": {"@LocId": str(4000 + i), "@LocType": "LOAD ZONE", "$": place},
+            "LmpTotal": price,
+            "EnergyComponent": energy,
+            "CongestionComponent": congestion,
+            "LossComponent": loss,
+        }
+        for i, (place, price, energy, congestion, loss) in enumerate(places)
+    ]
+    return {"FiveMinLmps": {"FiveMinLmp": rows if len(rows) > 1 else rows[0]}}
+
+
+NEW_ENGLAND = new_england(
+    (".H.INTERNAL_HUB", 32.25, 32.1, 0, 0.15),
+    (".Z.MAINE", -4.55, 32.1, -35.1, -1.55),
+    (".Z.NEWHAMPSHIRE", 31.9, 32.1, 0, -0.2),
+    (".Z.VERMONT", 31.7, 32.1, 0, -0.4),
+    (".Z.CONNECTICUT", 32.0, 32.1, 0, -0.1),
+    (".Z.RHODEISLAND", 32.2, 32.1, 0, 0.1),
+    (".Z.SEMASS", 32.3, 32.1, 0, 0.2),
+    (".Z.WCMASS", 32.4, 32.1, 0, 0.3),
+    (".Z.NEMASSBOST", 32.5, 32.1, 0, 0.4),
+    (".I.SALBRYNB345 1", 29.8, 32.1, 0, -2.3),
+)
+
+
+class Feed(NamedTuple):
+    client: Callable
+    ask: str
+    host: str  # a part of the address that no other feed has
+    answer: Any
+    now: str  # when the answer was saved, in UTC
+
+
+FEEDS = {
+    "caiso prices": Feed(
+        CAISOClient, "prices", "oasis.caiso.com", zipped(sample("caiso_prices.csv")), "2026-12-25 02:20:27"
+    ),
+    "caiso generation": Feed(CAISOClient, "generation", "fuelsource.csv", sample("caiso_fuel.csv"), "2026-12-25 02:03"),
+    "nyiso prices": Feed(NYISOClient, "prices", "realtime_zone_lbmp", sample("nyiso_prices.csv"), "2026-12-25 02:03"),
+    "nyiso generation": Feed(NYISOClient, "generation", "rtfuelmix", sample("nyiso_fuel.csv"), "2026-12-25 02:03"),
+    "ercot prices": Feed(ERCOTClient, "prices", "system-wide-prices", sample("ercot_prices.json"), "2026-12-25 01:52"),
+    "ercot generation": Feed(ERCOTClient, "generation", "fuel-mix", sample("ercot_fuel.json"), "2026-12-25 01:52"),
+    "miso prices": Feed(MISOClient, "prices", "GetLmpConsolidated", sample("miso_prices.json"), "2026-12-25 01:52"),
+    "miso generation": Feed(MISOClient, "generation", "api/FuelMix", sample("miso_fuel.json"), "2026-12-25 02:03"),
+    "spp prices": Feed(SPPClient, "prices", "rtbm-lmp", sample("spp_prices.csv"), "2026-12-25 02:19:38"),
+    "spp generation": Feed(SPPClient, "generation", "gen-mix", sample("spp_fuel.csv"), "2026-12-25 02:03"),
+    "bpa generation": Feed(BPAClient, "generation", "baltwg3", sample("bpa.txt"), "2026-12-25 01:52"),
+    "pjm prices": Feed(lambda: PJMClient("a-key"), "prices", "api.pjm.com", pjm("2026-12-23"), "2026-12-25 02:00"),
+    "isone prices": Feed(
+        lambda: ISONEClient("a-name", "a-word"), "prices", "webservices.iso-ne.com", NEW_ENGLAND, "2026-12-25 02:06"
+    ),
+}
+PRICES = [name for name in FEEDS if name.endswith("prices")]
+
+
+@pytest.fixture
+def read(web, clock_at):
+    """Asks one feed and returns its table. It gets the saved answer, unless the test brings another one."""
+
+    def ask(name, answer=None, now=None):
+        feed = FEEDS[name]
+        clock_at(now or feed.now)
+        web.on(feed.host, feed.answer if answer is None else answer)
+        Cache.clear_all()
+        return getattr(feed.client(), feed.ask)()
+
+    return ask
+
+
+def ask_again(name):
+    return getattr(FEEDS[name].client(), FEEDS[name].ask)()
+
+
+def wait(monkeypatch, name, hours):
+    """Makes the memory of one feed believe that hours have gone by."""
+    module = sys.modules[type(FEEDS[name].client()).__module__]
+    for cache in [thing for thing in vars(module).values() if isinstance(thing, Cache)]:
+        then = cache._now() + hours * 3600
+        monkeypatch.setattr(cache, "_now", lambda then=then: then)
+
+
+# ── Prices ───────────────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("name", PRICES)
+def test_every_price_table_has_the_same_shape(read, name):
+    df = read(name)
+    assert list(df.columns) == prices.COLUMNS and set(df["iso"]) == {name.split()[0]}
+    assert df["zone"].is_unique and df["lmp"].is_monotonic_decreasing and df["lmp"].notna().all()
+    assert df["datetime"].nunique() == 1 and df["datetime"].dt.tz is None
+
+
+@pytest.mark.parametrize(
+    "name, carbon", [(name, 5.9 if "caiso" in name else 0) for name in PRICES if "ercot" not in name]
+)
+def test_a_price_is_the_sum_of_its_parts(read, name, carbon):
+    df = read(name)
+    # California's price also holds its carbon market. The file gives $5.90 for it, the same at every hub
+    rest = df["lmp"] - df["energy"] - df["congestion"] - df["loss"]
+    assert rest.tolist() == pytest.approx([carbon] * len(df), abs=0.02)
+
+
+def test_california_prices_are_from_the_newest_interval_that_is_over(read):
+    df = read("caiso prices")  # the file goes on to 02:25, an interval that is still running
+    assert df.set_index("zone")["lmp"].to_dict() == {
+        "NP15 (Northern California)": 38.76,
+        "ZP26 (Central California)": 36.54,
+        "SP15 (Southern California)": 34.65,
+    }
+    assert set(df["datetime"]) == {T("2026-12-25 02:20")}
+
+
+def test_a_note_instead_of_prices_from_california_is_a_failure(read):
+    with pytest.raises(SourceError, match="CAISO sent no prices"):
+        read("caiso prices", zipped("<OASISReport>No data returned</OASISReport>", "INVALID_REQUEST.xml"))
+
+
+def test_new_york_writes_congestion_the_other_way_round(read):
+    df = read("nyiso prices").set_index("zone")
+    assert len(df) == 11 and set(df["datetime"]) == {T("2026-12-25 02:05")}
+    # The file says -15.53 for Long Island. Its price is the highest, so full power lines make it dearer
+    assert df.loc["Long Island", ["lmp", "congestion", "loss"]].tolist() == [41.02, 15.53, 2.71]
+    # Energy costs the same in every zone, and only the right sign shows that
+    assert set(df["energy"]) == {22.78}
+
+
+def test_prices_below_zero_stay_below_zero(read):
+    df = read("nyiso prices", sample("nyiso_night_prices.csv"), "2026-12-24 06:04").set_index("zone")
+    assert df["lmp"].iloc[-1] == df.loc["North (Plattsburgh)", "lmp"] == -3.52
+    assert df["energy"].tolist() == pytest.approx([-3.56] * 11, abs=0.015)
+
+
+def test_texas_has_thirteen_places_and_not_their_averages(read):
+    lmp = read("ercot prices").set_index("zone")["lmp"]
+    assert len(lmp) == 13 and lmp["West Load Zone"] == 27.07 and lmp["Panhandle Hub"] == 20.78
+    assert not {25.51, 25.65} & set(lmp)  # hbBusAvg and hbHubAvg
+
+
+def test_miso_prices_are_the_five_minute_ones(read):
+    df = read("miso prices").set_index("zone")
+    assert len(df) == 8 and set(df["datetime"]) == {T("2026-12-25 01:45")}
+    assert df["lmp"]["Illinois Hub"] == 21.26  # the hourly price was 22.51 and the day-ahead price 24.63
+    # MISO's front page gave a "Marginal Energy Cost" of $21.71 for the same five minutes
+    assert df["energy"].tolist() == pytest.approx([21.71] * 8)
+
+
+def test_the_plains_have_three_hubs_among_a_thousand_places(read):
+    df = read("spp prices").set_index("zone")
+    west = "West Hub (Rockies)"
+    assert df["lmp"].to_dict() == {west: 19.37, "South Hub": 16.17, "North Hub": 13.92}
+    assert df["congestion"].to_dict() == {west: 0, "South Hub": -3.78, "North Hub": -5.9}
+
+
+def test_the_rocky_mountains_are_a_market_of_their_own(read):
+    df = read("spp prices")
+    assert prices.comparable(df)["zone"].tolist() == ["South Hub", "North Hub"]
+    assert len(prices.comparable(read("ercot prices"))) == len(read("ercot prices"))
+
+
+# ── Demand in California ─────────────────────────────────────────────────────
+
+
+def california(web, first, last, **days):
+    """Its demand between two UTC times, with the files of some days. All others are missing."""
+    web.on("caiso.com/outlook/history", 404)
+    for day, content in days.items():
+        web.on(f"history/{day[1:]}/demand.csv", content)
+    return CAISOClient().demand(T(first), T(last))
+
+
+def test_californias_demand_leaves_out_what_the_batteries_take(web, clock_at):
+    clock_at("2026-12-25 05:28")
+    hours = california(web, "2026-12-23 09:00", "2026-12-24 08:00", d20261223=sample("caiso_demand.csv"))
+    assert len(hours) == 24 and hours.index.is_monotonic_increasing
+    # EIA had 22,881 MW from 3 to 4 AM, nearly the same, and 29,590 from noon to 1 PM, with 10,700 MW of charging
+    assert round(hours[T("2026-12-23 12:00")]) == 22690 and round(hours[T("2026-12-23 21:00")]) == 18890
+
+
+def test_an_hour_counts_once_it_is_over(web, clock_at):
+    clock_at("2026-12-23 14:20")  # 6:20 AM there
+    until_six_twenty = b"\n".join(sample("caiso_demand.csv").splitlines()[: 1 + 6 * 12 + 4])
+    hours = california(web, "2026-12-23 09:00", "2026-12-23 14:20", d20261223=until_six_twenty)
+    assert len(hours) == 6 and hours.index[-1] == T("2026-12-23 14:00")
+
+
+def test_a_missing_day_costs_only_that_day(web, clock_at):
+    clock_at("2026-12-25 05:28")
+    hours = california(web, "2026-12-22 09:00", "2026-12-25 05:00", d20261223=sample("caiso_demand.csv"))
+    assert len(hours) == 24
+    Cache.clear_all()
+    with pytest.raises(SourceError, match="CAISO sent no demand"):
+        california(web, "2026-12-22 09:00", "2026-12-25 05:00")
+
+
+@pytest.mark.parametrize("day, hours, missing", [("20261101", 24, "2026-11-01 10:00"), ("20260308", 23, None)])
+def test_californias_demand_on_the_days_the_clocks_change(web, clock_at, day, hours, missing):
+    """The file always has 24 hours. In fall it lacks the second hour from 1 to 2 AM, and in spring one is empty."""
+    clock_at("2026-12-25 05:28")
+    lines = sample("caiso_demand.csv").decode().splitlines()
+    if hours == 23:
+        lines = [line if not line.startswith("02:") else line[:5] + ",,,," for line in lines]
+    found = california(web, f"{day} 00:00", f"{T(day) + pd.Timedelta(hours=33)}", **{f"d{day}": "\n".join(lines)})
+    assert len(found) == hours and found.index.is_unique
+    assert missing is None or T(missing) not in found.index
+
+
+def test_a_zone_without_a_price_is_left_out_and_never_zero(read):
+    texas = json.loads(sample("ercot_prices.json"))
+    texas["rtSppData"][-1]["lzWest"] = None
+    del texas["rtSppData"][-1]["hbPan"]
+    lmp = read("ercot prices", texas).set_index("zone")["lmp"]
+    assert len(lmp) == 11 and lmp.min() == 25.21 and "West Load Zone" not in lmp
+
+    lmp = read("nyiso prices", sample("nyiso_prices.csv").replace(b"41.02", b"")).set_index("zone")["lmp"]
+    assert len(lmp) == 10 and lmp.min() == 20.66 and "Long Island" not in lmp
+
+
+# ── Generation ───────────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    "name, made, renewable, nuclear, stored, clock",
+    [
+        # Not made in California: 2,158 MW of imports and 6,698 MW out of batteries. Solar is -66 at night, so 0
+        ("caiso generation", 17846, 7189, 2228, 6698, "01:50"),
+        ("nyiso generation", 13065, 5123, 3352, 0, "01:45"),
+        ("ercot generation", 52865.5, 10249.2, 5113.7, 5270.2, "01:45"),
+        # MISO says 82,886 in total. That holds 3,888 of imports and 95 out of batteries
+        ("miso generation", 82886 - 3888 - 95, 24198, 10980, 95, "01:55"),
+        ("spp generation", 37709.7, 19166.2, 2040.5, 304.8, "02:00"),
+        ("bpa generation", 11009, 8798, 1150, 0, "01:45"),
+    ],
+)
+def test_what_runs_now(read, name, made, renewable, nuclear, stored, clock):
+    df = read(name)
+    sums = fuels.shares(df).iloc[0]
+    assert [sums["total_mwh"], sums["renewable_mwh"], sums["nuclear_mwh"]] == [made, renewable, nuclear]
+    assert df.loc[df["fuel_code"] == "BAT", "mwh"].sum() == pytest.approx(stored, abs=0.1)
+    assert set(df["datetime"]) == {T(f"2026-12-25 {clock}")} and set(df["iso"]) == {name.split()[0]}
+
+
+def test_generation_fits_the_demand_the_operator_gives_for_the_same_minute(read):
+    # California's demand page said 26,532 MW, which is what it makes, plus batteries, plus 2,158 of imports
+    assert read("caiso generation")["mwh"].sum() + 2158 == pytest.approx(26532, rel=0.01)
+    made = read("bpa generation")["mwh"].sum()
+    now = BPAClient().latest()
+    assert (now["Load"], now["Interchange"]) == (8847, 2203)  # a positive number flows out to the neighbours
+    assert made == pytest.approx(now["Load"] + now["Interchange"], rel=0.01)
+
+
+def test_a_battery_that_charges_is_not_less_generation(read):
+    lines = sample("caiso_fuel.csv").splitlines()  # at 15:45 the batteries took 558 MW
+    df = read("caiso generation", b"\n".join(lines[:4]), "2026-12-24 23:50")
+    sums = fuels.shares(df).iloc[0]
+    assert df.set_index("fuel")["mwh"]["Battery"] == -558
+    assert [sums["total_mwh"], sums["renewable_pct"]] == [22390, 54.9]
+
+
+def test_the_new_western_half_of_spp_is_not_mixed_in(read):
+    west = sample("spp_fuel.csv").splitlines()[-1].replace(b",SPP,", b",SWPW,").replace(b"18067.80", b"99.00")
+    assert fuels.shares(read("spp generation", sample("spp_fuel.csv") + west)).iloc[0]["renewable_mwh"] == 19166.2
+
+
+def upside_down(answer, heading=1):
+    lines = answer.splitlines()
+    return b"\n".join(lines[:heading] + lines[:heading:-1] + lines[heading : heading + 1])
+
+
+@pytest.mark.parametrize(
+    "name, heading, newest",
+    [
+        ("nyiso generation", 1, "01:45"),
+        ("caiso generation", 1, "01:50"),
+        ("spp generation", 1, "02:00"),
+        ("bpa generation", 12, "01:45"),
+    ],
+)
+def test_the_newest_time_counts_wherever_it_stands_in_the_file(read, name, heading, newest):
+    df = read(name, upside_down(FEEDS[name].answer, heading))
+    assert set(df["datetime"]) == {T(f"2026-12-25 {newest}")}
+
+
+# The newest line of each file with a hole in it, as if the operator were still writing
+HOLES = {
+    "caiso generation": (b",8427,1626,6698,2158,0", b",8427", 40.3),
+    "nyiso generation": (b"12/24/2026 20:45:00,EST,Hydro,3631.0", b"", 39.2),
+    "spp generation": (b",8.30,18067.80,0.00,304.80,44.40,37588.510", b",8.30", 50.8),
+    "bpa generation": (b"\t8847\t1754\t", b"\t8847\t\t", 79.9),
+}
+
+
+@pytest.mark.parametrize("name", HOLES)
+def test_a_hole_in_the_newest_line_does_not_bend_the_shares(read, name):
+    whole, cut, renewable = HOLES[name]
+    assert whole in FEEDS[name].answer
+    try:
+        shares = fuels.shares(read(name, FEEDS[name].answer.replace(whole, cut)))
+    except SourceError:
+        return  # no reading is better than a wrong one
+    assert shares.iloc[0]["renewable_pct"] == pytest.approx(renewable, abs=1)  # five minutes earlier is close enough
+
+
+@pytest.mark.parametrize(
+    "name, old, new, made",
+    [
+        ("nyiso generation", b"Dual Fuel", b"Gas or Oil", 13065),
+        ("miso generation", b'"CATEGORY":"Coal"', b'"CATEGORY":"Steam"', 78903),
+        ("caiso generation", b"Large Hydro", b"Big Hydro", 17846),
+        ("spp generation", b"Natural Gas", b"Gas", 37709.7),
+        ("ercot generation", b"Coal and Lignite", b"Coal", 52865.5),
+        ("bpa generation", b"Fossil/Biomass", b"Thermal", 11009),
+    ],
+)
+def test_a_fuel_with_a_new_name_is_not_lost(read, name, old, new, made):
+    try:
+        shares = fuels.shares(read(name, FEEDS[name].answer.replace(old, new)))
+    except SourceError:
+        return
+    assert shares.iloc[0]["total_mwh"] == made
+
+
+# ── When a source misbehaves ─────────────────────────────────────────────────
+
+PAGE = (
+    b"<!doctype html>\n<html><head><title>Maintenance</title></head>\n<body>We are down, sorry, come back soon</body>"
+)
+
+
+@pytest.mark.parametrize("answer", [PAGE, b"", b'["busy"]'], ids=["a web page", "nothing", "something else"])
+def test_an_answer_that_cannot_be_read_is_the_fault_of_the_source(read, answer):
+    wrong = {}
+    for name in FEEDS:
+        try:
+            read(name, answer)
+            wrong[name] = "no error at all"
+        except SourceError:
+            pass
+        except Exception as error:
+            wrong[name] = type(error).__name__
+    assert wrong == {}
+
+
+@pytest.mark.parametrize("name", FEEDS)
+def test_when_a_feed_goes_down_its_last_reading_stays_but_not_for_days(read, web, monkeypatch, name):
+    first = read(name)
+    web.on(FEEDS[name].host, 503)
+    wait(monkeypatch, name, hours=2)
+    pd.testing.assert_frame_equal(ask_again(name), first)  # with its old time, so everyone can see its age
+    wait(monkeypatch, name, hours=48)
+    with pytest.raises(SourceError, match="answered with error 503"):
+        ask_again(name)
+
+
+@pytest.mark.parametrize("name", FEEDS)
+def test_ten_visitors_at_once_cause_one_request(web, clock_at, name):
+    feed, tables = FEEDS[name], []
+    clock_at(feed.now)
+
+    def slowly(request):
+        threading.Event().wait(0.02)
+        return feed.answer(request) if callable(feed.answer) else feed.answer
+
+    web.on(feed.host, slowly)
+    visitors = [threading.Thread(target=lambda: tables.append(ask_again(name))) for _ in range(10)]
+    [visitor.start() for visitor in visitors]
+    [visitor.join() for visitor in visitors]
+    assert len(web.asked(feed.host)) == 1 and len(tables) == 10 and all(len(df) == len(tables[0]) for df in tables)
+
+
+# ── Midnight and the two nights when the clocks change ───────────────────────
+
+# In autumn the hour from 1 to 2 AM happens twice, on November 1, 2026. In spring 2 AM is followed by 3 AM.
+
+
+@pytest.mark.parametrize(
+    "now, line, right",
+    [
+        ("2026-12-25 08:02", "23:55", "2026-12-25 07:55"),  # after midnight the file is still yesterday's
+        ("2026-12-25 08:07", "00:00", "2026-12-25 08:00"),
+        ("2026-07-04 07:02", "23:55", "2026-07-04 06:55"),
+        ("2026-03-08 10:07", "03:00", "2026-03-08 10:00"),
+        ("2026-11-01 09:27", "01:20", "2026-11-01 09:20"),
+        ("2026-11-01 08:27", "01:20", "2026-11-01 08:20"),
+        ("2026-11-01 07:02", "23:55", "2026-11-01 06:55"),
+        ("2026-03-08 08:02", "23:55", "2026-03-08 07:55"),
+    ],
+)
+def test_californias_file_gives_a_clock_time_without_a_day(read, now, line, right):
+    lines = sample("caiso_fuel.csv").splitlines()
+    df = read("caiso generation", lines[0] + b"\n" + line.encode() + lines[1][5:], now)
+    assert set(df["datetime"]) == {T(right)}
+
+
+@pytest.mark.parametrize(
+    "now, stamp, right",
+    [
+        ("2026-07-04 05:33", "07/04/2026 01:35:00", "2026-07-04 05:35"),
+        ("2026-12-25 05:03", "12/25/2026 00:05:00", "2026-12-25 05:05"),
+        ("2026-11-01 06:33", "11/01/2026 01:35:00", "2026-11-01 06:35"),
+        ("2026-11-01 05:33", "11/01/2026 01:35:00", "2026-11-01 05:35"),
+    ],
+)
+def test_new_york_prices_on_the_clock(read, now, stamp, right):
+    answer = sample("nyiso_prices.csv").replace(b"12/24/2026 21:05:00", stamp.encode())
+    assert set(read("nyiso prices", answer, now)["datetime"]) == {T(right)}
+
+
+@pytest.mark.parametrize(
+    "now, stamps, right",
+    [
+        ("2026-07-04 08:32", ["07/04/2026 01:25", "07/04/2026 01:30"], "2026-07-04 08:30"),
+        ("2026-03-08 10:32", ["03/08/2026 01:55", "03/08/2026 03:30"], "2026-03-08 10:30"),
+        ("2026-11-01 11:32", ["11/01/2026 01:00", "11/01/2026 01:30", "11/01/2026 03:30"], "2026-11-01 11:30"),
+        ("2026-11-01 09:32", ["11/01/2026 01:30", "11/01/2026 01:55", "11/01/2026 01:30"], "2026-11-01 09:30"),
+        ("2026-11-01 08:32", ["11/01/2026 00:55", "11/01/2026 01:30"], "2026-11-01 08:30"),
+    ],
+)
+def test_bonnevilles_clock(read, now, stamps, right):
+    top = sample("bpa.txt").splitlines()[:10]
+    rows = [f"{stamp}\t8847\t1754\t7044\t1061\t2203\t1150".encode() for stamp in stamps]
+    assert set(read("bpa generation", b"\r\n".join(top + rows), now)["datetime"]) == {T(right)}
+
+
+def test_miso_stays_on_winter_time_all_year(read):
+    summer = sample("miso_prices.json").replace(b"24-Dec-2026 - Interval 20:45", b"15-Jul-2026 - Interval 00:00")
+    assert set(read("miso prices", summer, "2026-07-15 05:04")["datetime"]) == {T("2026-07-15 05:00")}
+
+
+def test_texas_tells_the_two_hours_apart_by_itself(read):
+    mix = json.loads(sample("ercot_fuel.json"))["data"]["2026-12-24"]["2026-12-24 19:45:00-0600"]
+    night = {"2026-11-01 01:55:00-0500": mix, "2026-11-01 01:05:00-0600": mix}
+    df = read("ercot generation", {"data": {"2026-11-01": night}}, "2026-11-01 07:08")
+    assert set(df["datetime"]) == {T("2026-11-01 07:05")}
+
+
+def new_york_mix(*times):
+    head, *rows = sample("nyiso_fuel.csv").decode().splitlines()[:8]
+    return "\n".join([head, *(row.replace("12/24/2026 00:05:00,EST", time) for time in times for row in rows)])
+
+
+@pytest.mark.parametrize(
+    "now, times, right",
+    [
+        ("2026-11-01 05:37", ["11/01/2026 01:25:00,EDT", "11/01/2026 01:30:00,EDT"], "2026-11-01 05:30"),
+        ("2026-11-01 06:37", ["11/01/2026 01:55:00,EDT", "11/01/2026 01:30:00,EST"], "2026-11-01 06:30"),
+    ],
+)
+def test_new_yorks_generation_file_names_its_clock(read, now, times, right):
+    assert set(read("nyiso generation", new_york_mix(*times), now)["datetime"]) == {T(right)}
+
+
+@pytest.mark.parametrize("todays_file", [404, "Time Stamp,Time Zone,Fuel Category,Gen MW\n"], ids=["missing", "empty"])
+def test_after_midnight_new_yorks_newest_reading_is_in_yesterdays_file(read, todays_file):
+    # Each file runs from 00:05 to the next midnight
+    files = {"20261225": todays_file, "20261224": new_york_mix("12/24/2026 23:55:00,EST", "12/25/2026 00:00:00,EST")}
+    df = read("nyiso generation", lambda request: files[request.url.path.split("/")[-1][:8]], "2026-12-25 05:03")
+    assert set(df["datetime"]) == {T("2026-12-25 05:00")}
+
+
+def test_a_new_york_file_that_is_missing_and_a_server_that_is_down_are_two_things(read, web):
+    with pytest.raises(SourceError, match="NYISO has no generation file for today"):
+        read("nyiso generation", 404)
+    with pytest.raises(SourceError, match="NYISO answered with error 503"):
+        read("nyiso generation", 503)
+
+
+# ── PJM, by hand ─────────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    "now, day, right",
+    [("2026-12-24 20:00", "2026-12-23", "2026-12-24 05:00"), ("2026-07-15 20:00", "2026-07-14", "2026-07-15 04:00")],
+)
+def test_pjms_newest_price_is_the_hour_before_midnight(read, now, day, right):
+    df = read("pjm prices", pjm(day), now)
+    assert set(df["datetime"]) == {T(right)}  # the end of the hour that began at 23:00 Eastern
+    assert df["lmp"].tolist() == [53, 53] and set(df["zone"]) == {"Chicago (IL)", "Newark (NJ)"}
+
+
+def test_pjms_other_price_points_are_left_out(read):
+    df = read("pjm prices", pjm("2026-12-23", zones=("PSEG", "PJM-RTO", "MID-ATL/APS")))
+    assert df["zone"].tolist() == ["Newark (NJ)"]
+
+
+# From PJM's own log of what it posted when, https://api.pjm.com/syndication/v1/rt_hrl_lmps/rss
+@pytest.mark.parametrize(
+    "now, day",
+    [
+        ("2026-12-21 14:00", "2026-12-17"),  # Monday, 9 AM. Friday's prices came out at 10:38
+        (
+            "2026-11-30 14:00",  # the Monday after Thanksgiving, 9 AM. Wednesday's prices came out at 10:40
+            "2026-11-24",
+        ),
+    ],
+)
+def test_pjm_after_a_weekend(read, now, day):
+    assert set(read("pjm prices", pjm(day), now)["datetime"]) == {T(day) + pd.Timedelta(hours=29)}
+
+
+def test_a_price_that_pjm_corrected_is_the_corrected_one(read):
+    df = read("pjm prices", pjm("2026-12-23", versions=(0, -7.25)))
+    assert df["lmp"].tolist() == [45.75, 45.75]
+
+
+def test_pjm_without_prices_is_asked_no_more_than_its_limit_allows(read, web):
+    with pytest.raises(SourceError, match="PJM has published no prices"):
+        read("pjm prices", pjm())
+    assert len(web.asked("api.pjm.com")) <= 6  # requests a minute, for an account without a membership
+
+
+@pytest.mark.parametrize("name, words", [("pjm prices", "PJM_API_KEY"), ("isone prices", "username or password")])
+def test_a_wrong_key_is_explained_and_never_shown(read, web, name, words):
+    with pytest.raises(SourceError, match=f"refused.*{words}") as error:
+        read(name, 401)
+    assert "a-key" not in str(error.value) and "a-word" not in str(error.value)
+    assert all("a-key" not in str(r.url) and "a-word" not in str(r.url) for r in web.requests)
+
+
+# ── New England, by hand ─────────────────────────────────────────────────────
+
+
+def test_new_england_has_eight_zones(read):
+    df = read("isone prices").set_index("zone")  # the hub and the line to Canada are not zones
+    assert len(df) == 8 and set(df["datetime"]) == {T("2026-12-25 02:05")}  # BeginDate is the start of the interval
+    assert df.loc["Maine", ["lmp", "energy", "congestion", "loss"]].tolist() == [-4.55, 32.1, -35.1, -1.55]
+    assert df["lmp"].idxmax() == "Northeast Massachusetts and Boston"
+
+
+def test_a_single_price_from_new_england_comes_without_a_list(read):
+    df = read("isone prices", new_england((".Z.VERMONT", 31.7, 32.1, 0, -0.4)))
+    assert df[["zone", "lmp"]].to_dict("records") == [{"zone": "Vermont", "lmp": 31.7}]

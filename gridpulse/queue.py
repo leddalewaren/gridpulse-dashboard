@@ -1,365 +1,480 @@
-"""
-Interconnection queue data — key differentiator vs. gridstatus.io.
+"""Projects that have asked to connect to the grid, and power plants that are planned.
 
-Sources (in order of reliability):
-  1. EIA Form 860 planned generators  — always works (uses our API key)
-  2. MISO GI queue CSV                — public, no auth
-  3. ERCOT GIS report                 — public, no auth
-  4. PJM / FERC Excel                 — best-effort, URLs shift over time
+`summary` reads the public interconnection queues of six grid operators. Each one uses its own columns and
+codes, so every list has a small reader below that turns it into the same table. Most projects in a queue
+are withdrawn before they are built.
+
+`planned` reads EIA's monthly Form 860M, a list of power plants that companies have told the government
+they will build. It has coordinates, so the map uses it.
 """
 
+from __future__ import annotations
+
+import html
 import io
+import logging
 import re
-import time
-from typing import Optional
+from concurrent.futures import ThreadPoolExecutor
 
+import openpyxl  # noqa: F401  pandas loads it on first use, which breaks when two threads do that at once
 import pandas as pd
 
-from ._http import RetryClient
+from ._cache import Cache
+from ._http import RetryClient, SourceError
+from ._time import to_local, utc_now
+from .regions import EVERYWHERE, REGIONS, BadQuestion, region_key
 
-# ── URL registry — updated as ISOs change their portals ──────────────────────
-QUEUE_URLS = {
-    "pjm":  "https://www.pjm.com/-/media/planning/interconnection-projects/active-projects/ia-queues.ashx",
-    "ferc": "https://www.ferc.gov/media/download-equeueactivity",
-    "miso": "https://www.misoenergy.org/api/giqueue/getprojectDetailedReport",
-    "ercot": "https://mis.ercot.com/misapp/GetReports.do?reportTypeId=15779&reportTitle=GIS+Report&showHTMLView=&mimicKey",
+log = logging.getLogger("gridpulse.queue")
+
+COLUMNS = [
+    "iso",
+    "project",
+    "technology",
+    "capacity_mw",
+    "state",
+    "county",
+    "status",
+    "queue_date",
+    "online_date",
+    "source",
+]
+
+URLS = {
+    "miso": "https://www.misoenergy.org/api/giqueue/getprojects",
+    "caiso": "https://www.caiso.com/PublishedDocuments/PublicQueueReport.xlsx",
+    "ercot": "https://www.ercot.com/misapp/servlets/IceDocListJsonWS?reportTypeId=15933",
+    "spp": "https://opsportal.spp.org/Studies/GenerateActiveCSV",
+    "nyiso": "https://www.nyiso.com/documents/20142/1407078/NYISO-Interconnection-Queue.xlsx",
+    "isone": "https://irtt.iso-ne.com/reports/external",
+}
+ERCOT_FILE = "https://www.ercot.com/misdownload/servlets/mirDownload"
+EIA_PAGE = "https://www.eia.gov/electricity/data/eia860m/"
+
+NO_LIST = {
+    "pjm": "PJM shows its queue on pjm.com but offers no file that a program can download, so it is not included",
+    "bpa": "Bonneville's queue is not included",
 }
 
-TECH_KEYWORDS: dict[str, list[str]] = {
-    "solar":      ["solar", "pv", "photovoltaic"],
-    "wind":       ["wind", "offshore wind", "onshore wind"],
-    "bess":       ["battery", "bess", "storage", "energy storage", "li-ion"],
-    "nuclear":    ["nuclear", "nuc", "smr", "small modular"],
-    "gas":        ["gas", "natural gas", "combined cycle", "combustion turbine", "ct", "cc", "peaker"],
-    "hydro":      ["hydro", "hydroelectric", "pumped storage", "psh"],
-    "geothermal": ["geothermal", "geo"],
+_lists_cache = Cache(ttl=6 * 3600, keep=3 * 86400, retry=300)
+_planned_cache = Cache(ttl=24 * 3600, keep=30 * 86400, retry=300)
+
+# ── Technology ───────────────────────────────────────────────────────────────
+
+# Words and codes from all the lists. The order is the order in a label such as "Solar + Battery".
+_KINDS = (
+    ("Solar", r"solar|photovoltaic|\b(s|sun|sol|pv)\b"),
+    ("Wind", r"wind|\b(w|osw|wnd|win|wt)\b"),
+    ("Hydro", r"hydro(?!gen)|water|\b(h|ps|wat)\b"),
+    ("Nuclear", r"nuclear|\b(nu|nuc)\b"),
+    ("Gas", r"gas|combined cycle|combustion|\b(ng|cc|cs|ct|ctg|rice|d)\b"),
+    ("Coal", r"coal|\b(coa|bit|sub)\b"),
+    ("Oil", r"diesel|petroleum|\b(o|oil|dfo|rfo|ker)\b"),
+    ("Geothermal", r"geothermal|\bgeo\b"),
+    ("Biomass", r"biomass|biofuel|wood|solid waste|landfill|methane|\b(bio|lfg|wds|msw|sw|wo|m)\b"),
+    ("Battery", r"batter|storage|\b(es|bat|ba)\b"),
+)
+_ASKED = {
+    "batteries": "battery",
+    "bess": "battery",
+    "storage": "battery",
+    "energy storage": "battery",
+    "natural gas": "gas",
+    "offshore wind": "wind",
+    "onshore wind": "wind",
+    "hydropower": "hydro",
 }
 
-# EIA fuel code → technology label
-EIA_FUEL_TO_TECH = {
-    "SUN": "Solar", "WND": "Wind", "MWH": "Bess", "WAT": "Hydro",
-    "NUC": "Nuclear", "NG": "Gas", "DFO": "Gas", "GEO": "Geothermal",
-    "BIO": "Biomass", "COL": "Coal", "OTH": "Other",
-}
 
-# EIA Balancing Authority code → ISO name
-# 860M uses different codes than the fuel-type API
-EIA_BA_TO_ISO = {
-    # 860M BA codes (from generator data)
-    "CISO": "caiso", "ERCO": "ercot", "MISO": "miso",
-    "PJM":  "pjm",   "NYIS": "nyiso", "ISNE": "isone",
-    "SWPP": "spp",   "BPAT": "bpa",   "SOCO": "soco",
-    "AECI": "aeci",  "WAUW": "western", "WACM": "western",
-    # Fuel-mix API RTO codes (kept for compatibility)
-    "CALI": "caiso", "NYIS": "nyiso", "ISNE": "isone",
-}
-
-STATUS_ACTIVE = {"active", "pending", "under study", "in service", "ia executed"}
-
-
-def _normalize_cols(df: pd.DataFrame) -> pd.DataFrame:
-    df.columns = [re.sub(r"\s+", "_", str(c).strip().lower()) for c in df.columns]
-    return df
+def technology(*words) -> str:
+    """One label from whatever words or codes a list uses: "Solar", "Solar + Battery", "Gas"."""
+    text = " ".join(str(word) for word in words if isinstance(word, str)).lower()
+    text = re.sub(r"pumped.storage( hydro)?", "hydro", text).replace("without energy storage", "")
+    if "landfill" in text:  # "landfill gas" is not natural gas
+        return "Biomass"
+    if "compressed air" in text or "gravity" in text:
+        return "Other storage"
+    kinds = [name for name, pattern in _KINDS if re.search(pattern, text)]
+    if len(kinds) > 1 and "Oil" in kinds and "Gas" in kinds:
+        kinds.remove("Oil")  # plants that can burn both run on gas
+    if kinds == ["Battery"] and "thermal" in text:
+        return "Thermal + Battery"
+    if kinds:
+        return " + ".join(kinds)
+    if "hybrid" in text:
+        return "Hybrid"
+    if "thermal" in text or "steam" in text:
+        return "Thermal, fuel not stated"
+    return "Other" if text.strip() else "Not stated"
 
 
-def _infer_tech(df: pd.DataFrame) -> pd.Series:
-    text_cols = [c for c in df.columns if any(k in c for k in
-                 ["type", "tech", "fuel", "resource", "gen", "unit", "energy"])]
-    combined = df[text_cols].fillna("").astype(str).agg(" ".join, axis=1).str.lower()
-    result = pd.Series(["Other"] * len(df), index=df.index)
-    for tech, keywords in TECH_KEYWORDS.items():
-        mask = combined.str.contains("|".join(keywords), regex=True, na=False)
-        result[mask] = tech.title()
-    return result
+def _matches(labels: pd.Series, tech: str) -> pd.Series:
+    """Which labels answer a question about one technology. "solar" also finds "Solar + Battery"."""
+    word = _ASKED.get(tech.strip().lower(), tech.strip().lower())
+    if word == "hybrid":
+        return labels.str.contains(" + ", regex=False) | (labels == "Hybrid")
+    names = [name.lower() for name, _ in _KINDS]
+    if word not in names:
+        raise BadQuestion(f"Unknown technology '{tech}'. Choose one of: {', '.join(names)}, hybrid")
+    return labels.map(lambda label: word in label.lower().split(" + "))
+
+
+# ── Small helpers for messy tables ───────────────────────────────────────────
+
+
+def _one_line(df: pd.DataFrame) -> pd.DataFrame:
+    """Column names in these workbooks contain line breaks and double spaces."""
+    return df.set_axis([" ".join(str(column).split()) for column in df.columns], axis=1)
+
+
+def _date(values) -> pd.Series:
+    dates = pd.to_datetime(pd.Series(values), errors="coerce", utc=True)
+    return dates.dt.tz_localize(None).dt.normalize()
+
+
+def _words(values, title: bool = False) -> pd.Series:
+    """Text without stray spaces. A missing value becomes an empty text."""
+    text = pd.Series(values).fillna("").astype(str).str.replace(r"\s+", " ", regex=True).str.strip()
+    text = text.replace({"nan": "", "N/A": "", "NA": ""})
+    return text.where(text != text.str.upper(), text.str.title()) if title else text
+
+
+def _today(key: str):
+    """The date there, for lists that are made fresh for every visitor."""
+    return to_local(utc_now(), REGIONS[key].tz).replace(tzinfo=None)
+
+
+def _join(name: pd.Series, place: pd.Series) -> list[str]:
+    return [f"{a} at {b}" if b else a for a, b in zip(name, place, strict=True)]
+
+
+# ── The client ───────────────────────────────────────────────────────────────
 
 
 class QueueClient:
-    """Downloads and normalizes interconnection queue data from ISOs and EIA."""
-
-    def __init__(self, eia_api_key: Optional[str] = None):
-        self._api_key = eia_api_key
-        self._http = RetryClient(
-            timeout=90,
-            headers={"User-Agent": "Mozilla/5.0 GridPulse/0.1 (grid intelligence research)"},
-        )
-        self._eia_cache: Optional[tuple] = None   # (timestamp, DataFrame)
-        self._eia_ttl: float = 3600               # 1 hour cache TTL
-
-    # ── EIA Form 860M (primary source — always works) ─────────────────────────
-    def eia_pipeline(self) -> pd.DataFrame:
-        """
-        EIA Form 860M Monthly — planned/proposed generators from the latest
-        published Excel file. Parses the 'Proposed Additions' sheet.
-
-        Returns: iso, technology, capacity_mw, state, status, planned_year, lat, lon, source=eia
-        """
-        # Return cached result if still fresh
-        if self._eia_cache is not None:
-            ts, cached_df = self._eia_cache
-            if time.time() - ts < self._eia_ttl:
-                return cached_df.copy()
-
-        import re as _re
-
-        eia_page = "https://www.eia.gov/electricity/data/eia860m/"
-        try:
-            page = self._http.get(eia_page)
-            links = _re.findall(
-                r"/electricity/data/eia860m/xls/[^\"']+\.xlsx", page.text, _re.I
-            )
-            if not links:
-                return pd.DataFrame()
-            # december/october entries sometimes return HTML stubs — iterate to find real xlsx
-            xf = None
-            for link in links:
-                url = "https://www.eia.gov" + link
-                resp = self._http.get(url)
-                if resp.content[:2] == b"PK":  # valid xlsx magic bytes
-                    xf = pd.ExcelFile(io.BytesIO(resp.content), engine="openpyxl")
-                    break
-            if xf is None:
-                return pd.DataFrame()
-        except Exception:
-            return pd.DataFrame()
-
-        # Find the planned generators sheet (EIA 860M calls it "Planned")
-        sheet = next(
-            (s for s in xf.sheet_names if "planned" in s.lower() and "pr" not in s.lower()),
-            xf.sheet_names[0],
-        )
-        try:
-            # EIA 860M has 2 title rows before the real header (row index 2)
-            # Detect the actual header row by scanning for the "State" column
-            raw = xf.parse(sheet, header=None, nrows=8)
-            header_row = 2  # default for EIA 860M format
-            for i, row in raw.iterrows():
-                vals = row.dropna().astype(str).str.strip().str.lower().tolist()
-                if "state" in vals and any("capacity" in v or "nameplate" in v for v in vals):
-                    header_row = i
-                    break
-            df = xf.parse(sheet, header=header_row)
-            df = _normalize_cols(df)
-        except Exception:
-            return pd.DataFrame()
-
-        if df.empty:
-            return pd.DataFrame()
-
-        # Column detection — EIA 860M normalized names (after _normalize_cols):
-        # "nameplate_capacity_(mw)", "technology", "plant_state",
-        # "balancing_authority_code", "planned_operation_year", "status"
-        mw_col = next((c for c in df.columns if "nameplate" in c and "mw" in c), None) or \
-                 next((c for c in df.columns if "capacity" in c and "mw" in c), None) or \
-                 next((c for c in df.columns if "mw" in c and "net" not in c and "winter" not in c), None)
-        tech_col = next((c for c in df.columns if c == "technology"), None)
-        fuel_col = next((c for c in df.columns if "energy_source" in c), None)
-        state_col = next((c for c in df.columns if c in ("plant_state", "state", "stateid")), None)
-        status_col = next((c for c in df.columns if c == "status"), None)
-        ba_col = next((c for c in df.columns if "balancing_authority" in c), None)
-        year_col = next((c for c in df.columns if "planned_operation_year" in c), None) or \
-                   next((c for c in df.columns if "planned" in c and "year" in c), None)
-
-        out = pd.DataFrame()
-        out["capacity_mw"] = pd.to_numeric(df[mw_col], errors="coerce") if mw_col else pd.NA
-
-        # Technology: prefer full text from "Technology" col; map fuel code as fallback
-        if tech_col:
-            # Simplify verbose EIA labels → our standard tech buckets
-            tech_map = {
-                "Solar Photovoltaic": "Solar", "Onshore Wind Turbine": "Wind",
-                "Offshore Wind Turbine": "Wind", "Batteries": "Bess",
-                "Natural Gas Fired Combined Cycle": "Gas",
-                "Natural Gas Fired Combustion Turbine": "Gas",
-                "Natural Gas Steam Turbine": "Gas",
-                "Nuclear": "Nuclear", "Conventional Hydroelectric": "Hydro",
-                "Pumped Storage": "Hydro", "Geothermal": "Geothermal",
-                "Wood/Wood Waste Biomass": "Biomass",
-                "Landfill Gas": "Biomass", "Municipal Solid Waste": "Biomass",
-                "Petroleum Liquids": "Gas", "Coal": "Coal",
-                "All Other": "Other", "nan": "Other",
-            }
-            out["technology"] = df[tech_col].astype(str).map(
-                lambda t: tech_map.get(t, t if len(t) < 20 else "Other")
-            )
-        elif fuel_col:
-            out["technology"] = df[fuel_col].map(EIA_FUEL_TO_TECH).fillna("Other")
-        else:
-            out["technology"] = "Other"
-
-        out["state"] = df[state_col].astype(str).str.upper().str.strip() if state_col else ""
-        out["iso"] = df[ba_col].map(EIA_BA_TO_ISO).fillna("other") if ba_col else "other"
-        out["status"] = df[status_col].astype(str).str.strip() if status_col else "Planned"
-        out["planned_year"] = pd.to_numeric(df[year_col], errors="coerce").astype("Int64") if year_col else pd.NA
-
-        # Latitude / longitude — EIA 860M includes these as the last two columns
-        lat_col = next((c for c in df.columns if "latitude" in c), None)
-        lon_col = next((c for c in df.columns if "longitude" in c), None)
-        out["lat"] = pd.to_numeric(df[lat_col], errors="coerce") if lat_col else pd.NA
-        out["lon"] = pd.to_numeric(df[lon_col], errors="coerce") if lon_col else pd.NA
-
-        out["source"] = "eia"
-
-        result = out.dropna(subset=["capacity_mw"]).reset_index(drop=True)
-        self._eia_cache = (time.time(), result)
-        return result.copy()
-
-    # ── MISO public queue CSV ──────────────────────────────────────────────────
-    def miso(self) -> pd.DataFrame:
-        try:
-            resp = self._http.get(QUEUE_URLS["miso"])
-            if resp.status_code != 200:
-                return pd.DataFrame()
-            df = _normalize_cols(pd.read_csv(io.BytesIO(resp.content), low_memory=False))
-        except Exception:
-            return pd.DataFrame()
-
-        mw_col = next((c for c in df.columns if "mw" in c and "net" in c), None) or \
-                 next((c for c in df.columns if "mw" in c), None)
-        date_col = next((c for c in df.columns if "queue" in c and "date" in c), None)
-        status_col = next((c for c in df.columns if "status" in c), None)
-        state_col = next((c for c in df.columns if c in ("state", "st")), None)
-
-        out = pd.DataFrame()
-        out["iso"] = "miso"
-        out["technology"] = _infer_tech(df)
-        out["capacity_mw"] = pd.to_numeric(df[mw_col], errors="coerce") if mw_col else pd.NA
-        out["state"] = df[state_col].astype(str) if state_col else ""
-        out["status"] = df[status_col].astype(str) if status_col else ""
-        out["queue_date"] = pd.to_datetime(df[date_col], errors="coerce") if date_col else pd.NaT
-        out["source"] = "miso"
-
-        return out.dropna(subset=["capacity_mw"]).reset_index(drop=True)
-
-    # ── PJM (best-effort) ─────────────────────────────────────────────────────
-    def pjm(self) -> pd.DataFrame:
-        xf = self._fetch_excel(QUEUE_URLS["pjm"])
-        if xf is None:
-            return pd.DataFrame()
-
-        df = None
-        for sheet in xf.sheet_names:
-            try:
-                candidate = _normalize_cols(xf.parse(sheet, header=0))
-                if len(candidate) > 20:
-                    df = candidate
-                    break
-            except Exception:
-                continue
-
-        if df is None or df.empty:
-            return pd.DataFrame()
-
-        mw_col = next((c for c in df.columns if "mw" in c and "ac" in c), None) or \
-                 next((c for c in df.columns if "mw" in c), None)
-        date_col = next((c for c in df.columns if "queue" in c and "date" in c), None)
-        status_col = next((c for c in df.columns if "status" in c), None)
-        state_col = next((c for c in df.columns if c in ("state", "state_code")), None)
-
-        out = pd.DataFrame()
-        out["iso"] = "pjm"
-        out["technology"] = _infer_tech(df)
-        out["capacity_mw"] = pd.to_numeric(df[mw_col], errors="coerce") if mw_col else pd.NA
-        out["state"] = df[state_col].astype(str) if state_col else ""
-        out["status"] = df[status_col].astype(str).str.strip() if status_col else ""
-        out["queue_date"] = pd.to_datetime(df[date_col], errors="coerce") if date_col else pd.NaT
-        out["source"] = "pjm"
-
-        return out.dropna(subset=["capacity_mw"]).reset_index(drop=True)
-
-    def _fetch_excel(self, url: str) -> Optional[pd.ExcelFile]:
-        try:
-            resp = self._http.get(url)
-            if resp.status_code != 200:
-                return None
-            return pd.ExcelFile(io.BytesIO(resp.content))
-        except Exception:
-            return None
-
-    # ── Aggregation ───────────────────────────────────────────────────────────
-    def summary(
-        self,
-        iso: str = "all",
-        tech: Optional[str] = None,
-        min_mw: float = 0,
-        status: Optional[str] = None,
-    ) -> pd.DataFrame:
-        """
-        Aggregate queue across all sources (EIA primary, ISO-specific secondary).
-
-        Parameters
-        ----------
-        iso    : Filter by ISO or 'all'
-        tech   : 'solar', 'wind', 'bess', 'gas', 'nuclear', 'hydro'
-        min_mw : Minimum project capacity (MW)
-        status : Filter by project status keyword
-        """
-        non_empty = [f for f in [self.eia_pipeline(), self.miso(), self.pjm()] if not f.empty]
-        if not non_empty:
-            return pd.DataFrame()
-        df = pd.concat(non_empty, ignore_index=True)
-
-        if df.empty:
-            return df
-
-        if iso != "all":
-            df = df[df["iso"].str.contains(iso.lower(), case=False, na=False)]
-        if tech:
-            df = df[df["technology"].str.strip().str.title() == tech.strip().title()]
-        if min_mw > 0:
-            df = df[df["capacity_mw"] >= min_mw]
-        if status:
-            df = df[df["status"].str.lower().str.contains(status.lower(), na=False)]
-
-        return df.sort_values("capacity_mw", ascending=False).reset_index(drop=True)
-
-    def stats(self, df: Optional[pd.DataFrame] = None) -> dict:
-        """Summary statistics for a queue DataFrame."""
-        if df is None:
-            df = self.summary()
-        if df.empty:
-            return {}
-
-        total_mw = df["capacity_mw"].sum()
-        by_tech = (df.groupby("technology")["capacity_mw"]
-                   .agg(["sum", "count"]).reset_index())
-        by_tech.columns = ["technology", "total_mw", "projects"]
-        by_iso = (df.groupby("iso")["capacity_mw"]
-                  .agg(["sum", "count"]).reset_index())
-        by_iso.columns = ["iso", "total_mw", "projects"]
-
-        # State breakdown (for geographic intelligence)
-        by_state = pd.DataFrame()
-        if "state" in df.columns:
-            by_state = (df[df["state"].str.len() == 2]
-                        .groupby("state")["capacity_mw"]
-                        .sum().reset_index()
-                        .rename(columns={"capacity_mw": "total_mw"})
-                        .sort_values("total_mw", ascending=False)
-                        .head(10))
-
-        # Explicit Python-type conversion to prevent numpy serialization issues
-        def _to_records(frame: pd.DataFrame) -> list:
-            out = []
-            for _, row in frame.iterrows():
-                out.append({k: (float(v) if hasattr(v, "item") and isinstance(float(v), float) else
-                                int(v) if hasattr(v, "item") else v)
-                            for k, v in row.items()})
-            return out
-
-        return {
-            "total_mw": round(float(total_mw), 0),
-            "total_projects": int(len(df)),
-            "by_technology": _to_records(by_tech.sort_values("total_mw", ascending=False)),
-            "by_iso": _to_records(by_iso.sort_values("total_mw", ascending=False)),
-            "by_state": _to_records(by_state) if not by_state.empty else [],
-            "sources": df["source"].unique().tolist() if "source" in df.columns else [],
+    def __init__(self):
+        self._http = {key: RetryClient(40, source=f"{REGIONS[key].label}'s queue") for key in URLS}
+        self._http["eia"] = RetryClient(40, source="EIA")
+        self._readers = {
+            "miso": self._miso,
+            "caiso": self._caiso,
+            "ercot": self._ercot,
+            "spp": self._spp,
+            "nyiso": self._nyiso,
+            "isone": self._isone,
         }
 
+    def _get(self, key: str, url: str | None = None, **kwargs):
+        return self._http[key].get(url or URLS[key], **kwargs)
+
+    # Each reader returns the rows and the date the operator puts on the list
+
+    def _miso(self):
+        df = pd.DataFrame(self._get("miso").json())
+        # "Pending" is a project whose new equipment or new owner waits for approval. It keeps its place in line
+        df = df[df["applicationStatus"].str.match("Active|Pending", na=False)]
+        df = df.drop_duplicates("projectNumber", keep="last")
+        # The size is in the summer column, or for projects still in study in the columns of the last decision point
+        size = df["summerNetMW"]
+        for columns in (["winterNetMW"], ["dp2ErisMw", "dp2NrisMw"], ["dp1ErisMw", "dp1NrisMw"]):
+            size = size.where(size > 0, df[columns].max(axis=1))
+        both = (df["fuelType"] == "Hybrid") & df["facilityType"].str.contains("/")  # "Solar/Battery"
+        fuel = df["fuelType"].where(~both, df["facilityType"])
+        phase = _words(df["studyPhase"])
+        return pd.DataFrame(
+            {
+                "project": _join(_words(df["projectNumber"]), _words(df["poiName"])),
+                "technology": fuel.map(technology),
+                "capacity_mw": size,
+                "state": df["state"],
+                "county": df["county"],
+                "status": phase.map(lambda text: f"In study, {text.lower()}" if text else "Active"),
+                "queue_date": _date(
+                    pd.to_datetime(df["queueDate"], utc=True).dt.tz_convert("America/New_York").dt.tz_localize(None)
+                ),
+                "online_date": _date(df["inService"]),
+            }
+        ), _today("miso")
+
+    def _caiso(self):
+        book = pd.ExcelFile(io.BytesIO(self._get("caiso").content))
+        top = pd.read_excel(book, "Grid GenerationQueue", header=None, nrows=1)
+        run = re.search(r"Report Run Date: (\S+)", " ".join(str(cell) for cell in top.iloc[0]))
+        df = _one_line(pd.read_excel(book, "Grid GenerationQueue", header=3))
+        df = df[df["Application Status"] == "ACTIVE"]  # the notes below the table have no status
+        signed = _words(df["Interconnection Agreement Status"]) == "Executed"
+        return pd.DataFrame(
+            {
+                "project": _words(df["Project Name"]),
+                "technology": [technology(*fuels) for fuels in df[["Fuel-1", "Fuel-2", "Fuel-3"]].to_numpy()],
+                "capacity_mw": df["Net MWs to Grid"],
+                "state": df["State"],
+                "county": df["County"],
+                "status": signed.map({True: "Agreement signed", False: "In study"}),
+                "queue_date": _date(df["Queue Date"]),
+                "online_date": _date(df["Current On-line Date"]),
+            }
+        ), pd.to_datetime(run[1]) if run else _today("caiso")
+
+    def _ercot(self):
+        documents = self._get("ercot").json()["ListDocsByRptTypeRes"]["DocumentList"]
+        reports = [d["Document"] for d in documents if d["Document"]["FriendlyName"].startswith("GIS_Report")]
+        newest = max(reports, key=lambda report: report["PublishDate"])
+        content = self._get("ercot", ERCOT_FILE, params={"doclookupId": newest["DocID"]}).content
+        # Large means 10 MW and more. The table starts below a page of notes.
+        raw = pd.read_excel(io.BytesIO(content), "Project Details - Large Gen", header=None)
+        head = next(i for i, first in enumerate(raw[0]) if str(first).strip() == "INR")
+        df = _one_line(raw.iloc[head + 1 :].set_axis(raw.iloc[head], axis=1).dropna(subset=["INR"]))
+
+        def status(phase: str) -> str:
+            if not phase.endswith("No IA"):
+                return "Agreement signed"
+            return "Study done, no agreement yet" if "FIS Completed" in phase else "In study"
+
+        return pd.DataFrame(
+            {
+                "project": _words(df["Project Name"]),
+                "technology": [technology(*codes) for codes in df[["Fuel", "Technology"]].to_numpy()],
+                "capacity_mw": df["Capacity (MW)"],
+                "state": "TX",
+                "county": df["County"],
+                "status": _words(df["GIM Study Phase"]).map(status),
+                "queue_date": _date(df["Screening Study Started"]),
+                "online_date": _date(df["Projected COD"]),
+            }
+        ), pd.to_datetime(newest["PublishDate"][:10])
+
+    def _spp(self):
+        text = self._get("spp").text
+        first, table = text.split("\n", 1)  # "Last Updated On",12/23/2026,
+        df = _one_line(pd.read_csv(io.StringIO(table)))
+        df = df[~_words(df["Status"]).str.contains("COMMERCIAL OPERATION")]  # these run already
+        plain = {
+            "IA FULLY EXECUTED/ON SCHEDULE": "Agreement signed",
+            "IA FULLY EXECUTED/ON SUSPENSION": "Agreement signed, on hold",
+            "IA PENDING": "Study done, no agreement yet",
+            "": "Not stated",
+        }
+        day = re.search(r"\d+/\d+/\d{4}", first)
+        return pd.DataFrame(
+            {
+                "project": _join(_words(df["Generation Interconnection Number"]), _words(df["Substation or Line"])),
+                "technology": [technology(*words) for words in df[["Generation Type", "Fuel Type"]].to_numpy()],
+                "capacity_mw": df["Capacity"],
+                "state": df["State"],
+                "county": df["Nearest Town or County"],
+                "status": _words(df["Status"]).map(lambda text: plain.get(text, "In study")),
+                "queue_date": _date(df["Request Received"]),
+                "online_date": _date(df["Commercial Operation Date"]),
+            }
+        ), pd.to_datetime(day[0], format="%m/%d/%Y") if day else _today("spp")
+
+    def _nyiso(self):
+        book = pd.ExcelFile(io.BytesIO(self._get("nyiso").content))
+        sheets = [name for name in book.sheet_names if name.strip() in ("Interconnection Queue", "Cluster Projects")]
+        df = pd.concat([_one_line(pd.read_excel(book, name)) for name in sheets], ignore_index=True)
+        code = _words(df["Type/ Fuel"])
+        stage = pd.to_numeric(df["Project Status #"], errors="coerce")
+        # AC and DC are power lines. 14 means the project runs already. Notes below the table have no code
+        keep = (code != "") & ~code.isin(["AC", "DC", "L"]) & (stage != 14)
+        df, code, stage = df[keep], code[keep], stage[keep]
+        both = {"CR": "Solar Storage", "CW": "Wind Storage"}  # New York's codes for a plant with a battery
+
+        def status(number: float) -> str:
+            return {10: "Agreement in progress", 11: "Agreement signed", 12: "Under construction"}.get(
+                number, "Partly in service" if number in (13, 15) else "In study"
+            )
+
+        return pd.DataFrame(
+            {
+                "project": _words(df["Project Name"]),
+                "technology": code.map(lambda text: technology(both.get(text, text))),
+                "capacity_mw": df["SP (MW)"],
+                "state": df["State"],
+                "county": df["County"],
+                "status": stage.map(status),
+                "queue_date": _date(df["Date of IR"]),
+                "online_date": pd.to_datetime(
+                    _words(df["Proposed COD"]).str.replace("/", "-"), format="%m-%Y", errors="coerce"
+                ),
+            }
+        ), pd.to_datetime(df["Last Updated Date"], errors="coerce").max()
+
+    def _isone(self):
+        page = self._get("isone").text
+        page = page[page.find('id="publicqueue"') :]
+        plain = lambda cell: html.unescape(re.sub(r"<[^>]+>", "", cell)).strip()
+        cells = lambda row, tag: [plain(c) for c in re.findall(rf"<{tag}[^>]*>(.*?)</{tag}>", row, re.S)]
+        names = cells(page[: page.find("</thead>")], "th")
+        rows = [cells(row, "td") for row in re.findall(r"<tr>(.*?)</tr>", page, re.S)]
+        df = pd.DataFrame([row for row in rows if len(row) == len(names)], columns=names)
+        df = df[(df["Status"] == "A") & (df["Type"] == "G")]  # active, and a generator, not a power line
+        return pd.DataFrame(
+            {
+                "project": [f"{name} (no. {n})" for name, n in zip(df["Alternative Name"], df["QP"], strict=True)],
+                "technology": df["Fuel Type"].map(technology),
+                "capacity_mw": df["Net MW"],  # 0 for an existing plant that asks for a capacity right only
+                "state": df["ST"],
+                "county": df["County"],
+                "status": "Active",
+                "queue_date": _date(df["Requested"]),
+                "online_date": _date(df["Op Date"]),
+            }
+        ), _today("isone")
+
+    def _read(self, key: str) -> tuple[pd.DataFrame, pd.Timestamp]:
+        """One operator's list in the shared shape. Projects without a published size are left out."""
+
+        def fetch():
+            try:
+                df, as_of = self._readers[key]()
+            except SourceError:
+                raise
+            except Exception:  # a column that was renamed or a file that is not what it was
+                log.exception("The queue list of %s could not be read", key)
+                raise SourceError(f"{REGIONS[key].label}'s queue", "has a new layout that can't be read") from None
+            df["iso"], df["source"] = key, f"{REGIONS[key].label} interconnection queue"
+            df["capacity_mw"] = pd.to_numeric(df["capacity_mw"], errors="coerce")
+            df["state"] = _words(df["state"]).str.upper()
+            df["county"] = _words(df["county"], title=True)
+            df = df[df["capacity_mw"] > 0][COLUMNS].reset_index(drop=True)
+            if df.empty:
+                raise SourceError(f"{REGIONS[key].label}'s queue", "came back empty")
+            return df, pd.Timestamp(as_of).normalize()
+
+        return _lists_cache.get(key, fetch)
+
+    def _read_all(self, keys) -> dict:
+        """Several lists at once. A list that fails is returned as its error."""
+
+        def read(key):
+            try:
+                return self._read(key)
+            except SourceError as error:
+                return error
+
+        with ThreadPoolExecutor(max_workers=len(URLS)) as pool:
+            return dict(zip(keys, pool.map(read, keys), strict=True))
+
+    # ── Questions ─────────────────────────────────────────────────────────
+
+    def summary(
+        self, iso: str | None = "all", tech: str | None = None, min_mw: float = 0, status: str | None = None
+    ) -> pd.DataFrame:
+        """Projects in the queues, largest first. Columns: see COLUMNS.
+
+        `tech`: solar, wind, battery, gas, nuclear, hydro, ... "solar" also finds solar with batteries, and
+        "hybrid" finds every project that combines two kinds.
+        """
+        key = region_key(iso)
+        if key == "all":
+            tables = [result[0] for result in self._read_all(URLS).values() if not isinstance(result, SourceError)]
+            if not tables:
+                raise SourceError("The grid operators' queue lists", "could not be read")
+            df = pd.concat(tables, ignore_index=True)
+        elif key in URLS:
+            df = self._read(key)[0]
+        else:
+            raise BadQuestion(NO_LIST.get(key, f"{EVERYWHERE[key].name} has no public queue list in GridPulse"))
+        if tech:
+            df = df[_matches(df["technology"], tech)]
+        if min_mw:
+            df = df[df["capacity_mw"] >= float(min_mw)]
+        if status:
+            df = df[df["status"].str.contains(status.strip(), case=False, regex=False)]
+        return df.sort_values(["capacity_mw", "project"], ascending=[False, True]).reset_index(drop=True)
+
+    def coverage(self) -> list[dict]:
+        """Which lists were read, how many projects each one has, and its date: iso, projects, as_of, problem."""
+        out = []
+        for key, result in self._read_all(URLS).items():
+            if isinstance(result, SourceError):
+                out.append({"iso": key, "projects": 0, "as_of": None, "problem": str(result)})
+            else:
+                out.append({"iso": key, "projects": len(result[0]), "as_of": f"{result[1]:%Y-%m-%d}", "problem": None})
+        return out + [{"iso": "pjm", "projects": 0, "as_of": None, "problem": NO_LIST["pjm"]}]
+
+    @staticmethod
+    def stats(df: pd.DataFrame) -> dict:
+        """Totals of a table with technology, iso, state and capacity_mw."""
+        if df.empty:
+            return {
+                "total_mw": 0,
+                "total_projects": 0,
+                "by_technology": [],
+                "by_iso": [],
+                "by_state": [],
+                "sources": [],
+            }
+
+        def by(column: str, rows: pd.DataFrame = df) -> list[dict]:
+            groups = rows.groupby(column)["capacity_mw"].agg(["sum", "count"]).sort_values("sum", ascending=False)
+            return [
+                {column: name, "total_mw": round(float(g["sum"])), "projects": int(g["count"])}
+                for name, g in groups.iterrows()
+            ]
+
+        return {
+            "total_mw": round(float(df["capacity_mw"].sum())),
+            "total_projects": len(df),
+            "by_technology": by("technology"),
+            "by_iso": by("iso"),
+            "by_state": by("state", df[df["state"].str.len() == 2])[:10],
+            "sources": sorted(df["source"].unique()),
+        }
+
+    # ── EIA's list of planned power plants ────────────────────────────────
+
+    def planned(self) -> pd.DataFrame:
+        """
+        Power plants of 1 MW and more that are planned or being built, from EIA Form 860M, largest first.
+
+        Columns: iso, project, technology, capacity_mw, state, status, planned_year, lat, lon, source
+        """
+        return _planned_cache.get("860m", self._planned)
+
+    def _planned(self) -> pd.DataFrame:
+        page = self._get("eia", EIA_PAGE).text
+        links = dict.fromkeys(re.findall(r"/electricity/data/eia860m/(?:archive/)?xls/[^\"']+\.xlsx", page, re.I))
+        for link in list(links)[:4]:
+            try:
+                content = self._get("eia", f"https://www.eia.gov{link}").content
+            except SourceError:
+                continue
+            if content[:2] == b"PK":  # the newest link sometimes answers with a web page instead of a workbook
+                break
+        else:
+            raise SourceError("EIA", "has no Form 860M file to read")
+        df = _one_line(pd.read_excel(io.BytesIO(content), "Planned", header=2))
+        month = re.search(r"/([a-z]+)_generator(\d{4})", link, re.I)
+        stages = {
+            "P": "Planned, approvals not started",
+            "L": "Waiting for approvals",
+            "T": "Approved, building not started",
+            "U": "Under construction, up to half done",
+            "V": "Under construction, more than half done",
+            "TS": "Built, not running yet",
+        }
+        key_of = {region.eia: key for key, region in REGIONS.items()}
+        out = pd.DataFrame(
+            {
+                "iso": df["Balancing Authority Code"].map(key_of).fillna("other"),
+                "project": _words(df["Plant Name"]),
+                "technology": df["Technology"].map(technology),
+                "capacity_mw": pd.to_numeric(df["Nameplate Capacity (MW)"], errors="coerce"),
+                "state": _words(df["Plant State"]),
+                "status": _words(df["Status"]).str.extract(r"^\((\w+)\)")[0].map(stages).fillna("Planned"),
+                "planned_year": pd.to_numeric(df["Planned Operation Year"], errors="coerce"),
+                "lat": pd.to_numeric(df["Latitude"], errors="coerce"),
+                "lon": pd.to_numeric(df["Longitude"], errors="coerce"),
+                "source": f"EIA Form 860M, {month[1].title()} {month[2]}" if month else "EIA Form 860M",
+            }
+        ).dropna(subset=["capacity_mw"])  # the notes below the table have no size
+        # The list has a row for every generating unit. A plant is one project, and as far along as its largest unit
+        out = out.assign(plant=df["Plant ID"]).sort_values("capacity_mw", ascending=False)
+        sums = out.groupby(["plant", "technology"])["capacity_mw"].transform("sum")
+        out = out.assign(capacity_mw=sums).drop_duplicates(["plant", "technology"]).drop(columns="plant")
+        return out.sort_values(["capacity_mw", "project"], ascending=[False, True]).reset_index(drop=True)
+
     def close(self):
-        self._http.close()
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *args):
-        self.close()
+        for client in self._http.values():
+            client.close()

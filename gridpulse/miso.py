@@ -1,195 +1,76 @@
+"""MISO (Midwest and South): 5-minute prices at eight hubs and 5-minute generation. No key needed.
+
+Public API: https://public-api.misoenergy.org/
 """
-MISO (Midcontinent Independent System Operator) public data client.
 
-No authentication required — uses the public MISO dashboard API:
-    https://public-api.misoenergy.org/
-
-MISO covers 15 states:
-    MN, ND, SD, IA, WI, MI, IN, IL, MO, AR, LA, MS
-    (+ small portions of KY, MT, and North TX)
-
-Hub zones (aggregate pricing areas):
-    MINN.HUB     → Minnesota / North region (MN, ND, SD, IA, WI)
-    MICHIGAN.HUB → Michigan (MI)
-    ILLINOIS.HUB → Illinois (IL)
-    INDIANA.HUB  → Indiana (IN)
-    ARKANSAS.HUB → Arkansas (AR)
-    LOUISIANA.HUB→ Louisiana (LA)
-    MS.HUB       → Mississippi (MS)
-    TEXAS.HUB    → North TX (MISO footprint, very small)
-"""
+from __future__ import annotations
 
 import pandas as pd
-from ._http import RetryClient
 
-_BASE = "https://public-api.misoenergy.org/api"
+from . import fuels, prices
+from ._cache import Cache
+from ._http import Source, SourceError, readable
 
-# Hub node names as returned by the MISO API
-HUB_NODES = {
-    "MINN.HUB":     "Minnesota Hub",
+BASE = "https://public-api.misoenergy.org/api"
+
+HUBS = {
+    "MINN.HUB": "Minnesota Hub",
     "MICHIGAN.HUB": "Michigan Hub",
     "ILLINOIS.HUB": "Illinois Hub",
-    "INDIANA.HUB":  "Indiana Hub",
+    "INDIANA.HUB": "Indiana Hub",
     "ARKANSAS.HUB": "Arkansas Hub",
-    "LOUISIANA.HUB":"Louisiana Hub",
-    "MS.HUB":       "Mississippi Hub",
-    "TEXAS.HUB":    "Texas Hub",
+    "LOUISIANA.HUB": "Louisiana Hub",
+    "MS.HUB": "Mississippi Hub",
+    "TEXAS.HUB": "Texas Hub",
 }
 
-# Hub → primary state(s)
-HUB_STATES: dict[str, list[str]] = {
-    "MINN.HUB":     ["MN", "ND", "SD", "IA", "WI"],
-    "MICHIGAN.HUB": ["MI"],
-    "ILLINOIS.HUB": ["IL", "MO"],
-    "INDIANA.HUB":  ["IN"],
-    "ARKANSAS.HUB": ["AR"],
-    "LOUISIANA.HUB":["LA"],
-    "MS.HUB":       ["MS"],
-    "TEXAS.HUB":    ["TX"],
+FUELS = {
+    "Coal": "COL",
+    "Natural Gas": "NG",
+    "Nuclear": "NUC",
+    "Wind": "WND",
+    "Solar": "SUN",
+    "Hydro": "WAT",
+    "Battery Storage": "BAT",
+    "Other": "OTH",
 }
 
-# Reverse: state → hub(s)
-STATE_HUBS: dict[str, list[str]] = {}
-for hub, states in HUB_STATES.items():
-    for s in states:
-        STATE_HUBS.setdefault(s, []).append(hub)
+_prices_cache = Cache(ttl=60)
+_generation_cache = Cache(ttl=120)
 
 
-class MISOClient:
-    """MISO public dashboard client — no auth required."""
+def _utc(reference: str) -> pd.Timestamp:
+    """ "24-Dec-2026 - Interval 20:45 EST" as UTC. MISO stays on Eastern Standard Time all year."""
+    day, time = reference.split(" - Interval ")
+    return pd.to_datetime(f"{day} {time.split()[0]}", format="%d-%b-%Y %H:%M") + pd.Timedelta(hours=5)
 
-    def __init__(self):
-        self._http = RetryClient(
-            timeout=15,
-            headers={"User-Agent": "GridPulse/0.1", "Accept": "application/json"},
-        )
 
-    def _get(self, path: str) -> dict:
-        resp = self._http.get(f"{_BASE}/{path}")
-        resp.raise_for_status()
-        return resp.json()
+class MISOClient(Source):
+    name = "MISO"
 
-    # ── Hub LMPs ──────────────────────────────────────────────────────────
+    def prices(self) -> pd.DataFrame:
+        return _prices_cache.get("rt", readable(self.name, self._prices))
 
-    def lmp_hubs(self) -> pd.DataFrame:
-        """
-        Current 5-minute real-time LMPs for all MISO hub pricing nodes.
+    def _prices(self) -> pd.DataFrame:
+        data = self._http.get(f"{BASE}/MarketPricing/GetLmpConsolidatedTable").json().get("LMPData") or {}
+        nodes = (data.get("FiveMinLMP") or {}).get("PricingNode") or []
+        hubs = pd.DataFrame([node for node in nodes if node.get("name") in HUBS])
+        if hubs.empty:
+            raise SourceError("MISO", "sent no prices")
+        lmp, loss, congestion = (pd.to_numeric(hubs[c], errors="coerce") for c in ("LMP", "MLC", "MCC"))
+        out = pd.DataFrame({"zone": hubs["name"].map(HUBS), "lmp": lmp, "loss": loss, "congestion": congestion})
+        out["energy"] = lmp - loss - congestion
+        out["datetime"] = _utc(data["RefId"])
+        return prices.table(out, "miso", "real-time, 5-min")
 
-        Returns columns: zone, lmp, congestion, loss, iso
+    def generation(self) -> pd.DataFrame:
+        return _generation_cache.get("now", readable(self.name, self._generation))
 
-        Data from GetLmpConsolidatedTable — refreshed every 5 minutes.
-        """
-        data = self._get("MarketPricing/GetLmpConsolidatedTable")
-        nodes = data.get("LMPData", {}).get("FiveMinLMP", {}).get("PricingNode", [])
-        if not nodes:
-            return pd.DataFrame()
-
-        rows = []
-        for n in nodes:
-            name = str(n.get("name", "")).strip()
-            if name not in HUB_NODES:
-                continue
-            try:
-                lmp  = round(float(n.get("LMP",  0) or 0), 2)
-                mlc  = round(float(n.get("MLC",  0) or 0), 2)  # marginal loss component
-                mcc  = round(float(n.get("MCC",  0) or 0), 2)  # marginal congestion component
-                # energy component = LMP - MLC - MCC
-                energy = round(lmp - mlc - mcc, 2)
-            except (ValueError, TypeError):
-                continue
-            rows.append({
-                "zone":       name,
-                "zone_name":  HUB_NODES[name],
-                "lmp":        lmp,
-                "energy":     energy,
-                "congestion": mcc,
-                "loss":       mlc,
-                "iso":        "miso",
-            })
-
-        return pd.DataFrame(rows)
-
-    def lmp_for_state(self, state: str) -> pd.DataFrame:
-        """Return hub LMPs for a given 2-letter state code."""
-        df = self.lmp_hubs()
-        if df.empty:
-            return df
-        relevant = STATE_HUBS.get(state.upper(), [])
-        if not relevant:
-            return df
-        filtered = df[df["zone"].isin(relevant)].reset_index(drop=True)
-        return filtered if not filtered.empty else df
-
-    # ── System Snapshot ───────────────────────────────────────────────────
-
-    def snapshot(self) -> dict:
-        """
-        MISO system-level snapshot: current demand, marginal energy cost.
-
-        Returns: {load_mw, lmp_mwh, timestamp, iso}
-        """
-        data = self._get("Snapshot")
-        result = {"iso": "miso", "load_mw": None, "lmp_mwh": None, "timestamp": ""}
-        for item in data:
-            t = item.get("t", "")
-            v = str(item.get("v", "")).replace(",", "").replace("$", "").strip()
-            ts = item.get("d", "")
-            if "Current Demand" in t:
-                try:
-                    result["load_mw"] = round(float(v), 0)
-                    result["timestamp"] = ts
-                except (ValueError, TypeError):
-                    pass
-            elif "Marginal Energy Cost" in t:
-                try:
-                    result["lmp_mwh"] = round(float(v), 2)
-                except (ValueError, TypeError):
-                    pass
-        return result
-
-    # ── Fuel Mix ──────────────────────────────────────────────────────────
-
-    def fuel_mix(self) -> pd.DataFrame:
-        """
-        Current MISO generation by fuel type (latest 5-min interval today).
-
-        Returns columns: fuel, mwh, iso
-        """
-        data = self._get("FuelMix/Today")
-        entries = data.get("Fuel", {}).get("Type", [])
-        if not entries:
-            return pd.DataFrame()
-
-        # Pick latest interval: entries are ordered chronologically
-        # Group by INTERVALEST and take the last timestamp
-        by_ts: dict[str, dict] = {}
-        for entry in entries:
-            ts = entry.get("INTERVALEST", "")
-            if ts not in by_ts:
-                by_ts[ts] = {}
-            fuel = str(entry.get("CATEGORY", "")).strip()
-            mwh  = float(entry.get("ACT", 0) or 0)
-            by_ts[ts][fuel] = mwh
-
-        if not by_ts:
-            return pd.DataFrame()
-
-        latest_ts = sorted(by_ts.keys())[-1]
-        snapshot  = by_ts[latest_ts]
-
-        rows = []
-        for fuel, mwh in snapshot.items():
-            rows.append({"fuel": fuel, "mwh": round(mwh, 1), "iso": "miso"})
-        return pd.DataFrame(rows)
-
-    def close(self):
-        self._http.close()
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *args):
-        self.close()
-
-    def __repr__(self):
-        return "MISOClient(source='public-api.misoenergy.org')"
+    def _generation(self) -> pd.DataFrame:
+        data = self._http.get(f"{BASE}/FuelMix").json()
+        rows = (data.get("Fuel") or {}).get("Type") or []
+        # "Imports" is power made elsewhere
+        megawatts = [(FUELS.get(r["CATEGORY"], "OTH"), r["ACT"]) for r in rows if r["CATEGORY"] != "Imports"]
+        if not megawatts:
+            raise SourceError("MISO", "sent no generation data")
+        return fuels.reading("miso", _utc(data["RefId"]), megawatts, "MISO, 5-min")
