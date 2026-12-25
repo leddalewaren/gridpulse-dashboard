@@ -25,7 +25,9 @@ _UNITS = [
     ("sunlight", 1, r"W\s?/\s?m(?:²|\^?2)|watts?\s+per\s+square\s+met(?:er|re)"),
     ("carbon", 1, r"(?:lbs?|pounds?)(?:\s+(?:of\s+)?CO(?:2|₂))?\s?(?:/|per\s+)\s?(?:MWh|megawatt[- ]?hour)"),
     ("carbon", 2.20462, r"kg(?:\s+(?:of\s+)?CO(?:2|₂))?\s?(?:/|per\s+)\s?(?:MWh|megawatt[- ]?hour)"),
-    ("price", 1, r"(?:\$|USD|dollars?)?\s?(?:/|per\s+)\s?(?:MWh|megawatt[- ]?hour)"),
+    ("price", 1, r"(?:\$|USD|dollars?)?\s?(?:/|per\s+|an?\s+)\s?(?:MWh|megawatt[- ]?hour)"),
+    ("price", 1000, r"(?:\$|USD|dollars?)?\s?(?:/|per\s+|an?\s+)\s?(?:kWh|kilowatt[- ]?hour)"),
+    ("price", 0.001, r"(?:\$|USD|dollars?)?\s?(?:/|per\s+|an?\s+)\s?(?:GWh|gigawatt[- ]?hour)"),
     ("price", 10, r"(?:¢|cents?)(?:\s?(?:/|per\s+)\s?(?:kWh|kilowatt[- ]?hour))?"),
     ("price", 1, r"dollars?\b"),
     ("power", None, r"(?P<prefix>[kKMGT]?)Wh?\b|(?P<word>kilo|mega|giga|tera)?[- ]?watt(?:s|[- ]?hours?)?\b"),
@@ -40,6 +42,8 @@ _UNITS = [(kind, factor, re.compile(rf"[\s-]?(?:{unit})", re.IGNORECASE)) for ki
 
 # In a table the unit is often only in the title of the column, such as "Demand (GW)"
 _TITLES = [
+    ("price", 10, r"¢|\bcents?\b"),
+    ("price", 1000, r"(?:\$|\bdollars?\b).*\bkWh\b"),
     ("price", 1, r"\$|\bprices?\b"),
     ("percent", 1, r"%|\bpercent|\bshare\b"),
     ("carbon", 1, r"\blbs?\b"),
@@ -188,8 +192,6 @@ def find_figures(answer: str) -> list[Figure]:
                 break
         if match["dollar"] and kind != "price":
             kind, factor = "price", 1
-        if match["dollar"] and re.match(r"\s?(?:/|per\s+)\s?(?:kWh|kilowatt)", text[match.end() :], re.IGNORECASE):
-            factor = 1000
         found.append({"match": match, "end": end, "kind": kind, "factor": factor})
 
     # In "between 35 and 42 GW" the first number takes the unit of the second.

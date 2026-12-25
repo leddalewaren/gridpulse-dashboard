@@ -67,6 +67,7 @@ def test_demand_for_one_region(use):
 def test_the_gap_to_the_forecast_is_worked_out(use):
     r = use("get_demand", iso="pjm", hours=3)  # 94,760, 94,660 and 94,560 MW against 93,600
     assert r["newest"]["above_forecast_mw"] == 1160 and r["newest"]["above_forecast_percent"] == 1.2
+    assert r["newest"]["change_from_the_hour_before_mw"] == 100
     assert r["last_3_hours"]["operator_forecast_was_off"] == {
         "hours_compared": 3,
         "average_miss_mw": 1060,
@@ -160,6 +161,7 @@ def test_the_forecast_peak_lies_in_the_future_and_the_error_is_stated(use):
     r = use("get_ai_forecast")
     assert r["peak"]["demand_gw"] == 520 and r["low"]["demand_gw"] < 505 and len(r["hourly"]) == 36
     assert r["peak"]["hour_ending"] == "5:00 PM EST on Dec 25" and "off by" in r["usual_error"]
+    assert [row["hours_from_now"] for row in r["hourly"]] == list(range(36))  # one model took the last row for "in 5 h"
     assert len({x["region"] for x in r["peak_by_region"]}) == 8
     assert all(0 < x["usual_error_percent"] < 10 for x in r["peak_by_region"])  # it once said there were none
     assert "Christmas" in r["usual_error"]
@@ -215,6 +217,7 @@ def test_what_homes_pay_is_the_newest_month_and_its_place_among_the_states(use):
 def test_which_region_is_closest_to_its_record(use):
     result = use("get_demand", iso="all")
     assert result["closest_to_its_record"]["of_the_eight_main_regions"] == {"region": "SPP", "percent_of_record": 64.7}
+    assert list(result["percent_of_record_in_order"]) == ["SPP", "ERCOT", "PJM"]
 
 
 def test_a_region_says_what_it_is(use):

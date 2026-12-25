@@ -274,6 +274,7 @@ def _demand(gp: GridPulse, iso="all", hours=None) -> dict:
         "newest": {
             "demand_mw": _round(newest["mw"]),
             "demand_gw": _round(newest["mw"] / 1000, 1),
+            "change_from_the_hour_before_mw": _round(newest["mw"] - demand.iloc[-2]["mw"]) if len(demand) > 1 else None,
             **against_forecast(newest["mw"], newest["datetime"]),
             "percent_of_record": _round(newest["mw"] / region.record_mw * 100, 1),
             **_when(newest["datetime"], key),
@@ -425,10 +426,15 @@ def _demand_everywhere(gp: GridPulse) -> dict:
         }
         if total
         else None,
+        "percent_of_record_in_order": {
+            row["region"]: row["percent_of_record"]
+            for row in sorted(regions, key=lambda row: -row["percent_of_record"])
+        },
         "regions": regions,
-        "notes": "For a national figure use lower_48_total. These 18 regions add up to only about 88% of it. For the "
-        f"whole country over hours or days ask for 'us48'. The record is {_RECORD}. BPA is not the whole Northwest: "
-        "Seattle, Tacoma, Portland and Spokane are not in it. This is demand now, with no average for the season to "
+        "notes": "The regions are sorted by demand. For a national figure use lower_48_total, because these 18 add up "
+        "to only about 88% of it. For the whole country over hours or days ask for 'us48'. The record is "
+        f"{_RECORD}. BPA is not the whole Northwest: Seattle, Tacoma, Portland and Spokane are not in it. This is "
+        "demand now, with no average for the season to "
         f"compare it with. {_SOURCE['all']}",
     }
 
@@ -453,6 +459,7 @@ def _forecast(gp: GridPulse, iso=None) -> dict:
             "high_gw": _round(row["high_gw"], 1),
             "percent_of_record": _round(row["percent_of_record"]),
             "hour_ending": clock(row["datetime"], region.tz),
+            "hours_from_now": int(row["hours_ahead"]),
         }
 
     rows = df.to_dict("records")
@@ -463,7 +470,8 @@ def _forecast(gp: GridPulse, iso=None) -> dict:
         "hourly": [point(row) for row in rows],
         "forecast_ends": clock(rows[-1]["datetime"], region.tz),
         "usual_error": demand_model.typical_error(key),
-        "notes": "low_gw to high_gw is the range that held the true value 8 times out of 10 in the backtest.",
+        "notes": "low_gw to high_gw is the range that held the true value 8 times out of 10 in the backtest. The row "
+        "with hours_from_now 5 is the hour in which it is five hours later than now.",
     }
     if key == "us48":
         outlook = gp.forecast.outlook(36)
@@ -513,7 +521,8 @@ def _prices(gp: GridPulse, iso="all") -> dict:
         markets.append(entry)
     markets.sort(key=lambda entry: -entry["average_price"])
     result = {
-        "what_this_is": "the newest prices only. Nothing here says what is typical, usual or high for the season",
+        "what_this_is": "the newest prices only. Nothing here says what is typical, usual or high for the season, or "
+        "whether prices are rising or falling",
         "units": "$/MWh",
         "markets": markets,
     }

@@ -323,3 +323,23 @@ def test_a_temperature_has_to_be_the_one_of_the_city_it_stands_next_to():
     assert check(right, data)["unsourced"] == []
     assert check("In Houston it's 57.7°F.", data)["unsourced"] == ["57.7°F"]
     assert check("The warmest of the cities has 57.7°F.", data)["unsourced"] == []
+
+
+PRICED = "| Market | {} |\n|---|---|\n| New York | {} |"
+
+
+@pytest.mark.parametrize(
+    "right, wrong",
+    [
+        ("2.31 cents per kWh", "23.1 cents per kWh"),  # a small model was off by a factor of ten
+        ("2.3¢/kWh", "0.23¢/kWh"),
+        ("$0.0231 per kWh", "$0.231 per kWh"),
+        ("0.0231 dollars a kilowatt-hour", "0.231 dollars a kilowatt-hour"),
+        ("$23,100 per GWh", "$2,310 per GWh"),
+        (PRICED.format("cents/kWh", "2.31"), PRICED.format("cents/kWh", "23.1")),
+        (PRICED.format("$/kWh", "0.0231"), PRICED.format("$/kWh", "0.231")),
+    ],
+)
+def test_a_price_in_another_unit_has_to_be_converted(right, wrong):
+    data = [json.dumps({"average_price": 23.1})]
+    assert check(right, data)["unsourced"] == [] and len(check(wrong, data)["unsourced"]) == 1
