@@ -56,6 +56,11 @@ OTHER_IS = {"caiso": "BAT", "isone": "BIO"}
 # The median of the year to December 2026.
 SHARE_OF_FORECAST = {"fpc": 1.31, "psco": 1.27, "spp": 0.91}
 
+# The small utilities outside the 18 regions use an eighth of the country's power. What the sum of the operators'
+# forecasts holds for them is usually 89 to 101% of that. From January 22 to February 11, 2026, it was only 71 to 82%,
+# because about 13 GW were missing. That made the operators look worse than they are, and only as good as GridPulse.
+LEAST_FOR_THE_REST = 0.85
+
 ISO_CODES: dict[str, str] = {key: region.eia for key, region in EVERYWHERE.items()}
 _LIMIT_MW = {key: region.record_mw * IMPOSSIBLE for key, region in EVERYWHERE.items()}
 DEMAND, FORECAST = "Demand", "Day-ahead demand forecast"  # what EIA calls them
@@ -342,7 +347,7 @@ class EIAClient(Source):
         - The total of the Lower 48 fits the regions. EIA adds up all utilities, so what is wrong in one of them is
           wrong in the total too, and is taken out by the same amount. For what belongs there instead, see
           `_best_guess`. An hour in which a region has not even that is left out. So is the sum of the forecasts
-          where one of them is missing.
+          where some of them are missing.
         """
         nation = bool(self._california) and "us48" in regions
         read = list(EVERYWHERE) if nation else regions
@@ -388,6 +393,10 @@ class EIAClient(Source):
             # In every fifth hour of 2026 one of the forecasts was missing, and the sum was 6% too low on average
             forecast["us48"] = forecast["us48"].where(forecast[parts].notna().all(axis=1))
         self._wait_for_the_rest(mw, forecast, planned)
+        if nation and "us48" in mw:
+            rest = lambda table: table["us48"] - table[parts].sum(axis=1, skipna=False)
+            reached = (rest(forecast) / rest(mw)).rolling(24, min_periods=6).median().ffill()
+            forecast["us48"] = forecast["us48"].mask(reached < LEAST_FOR_THE_REST)
 
         rows = [
             table[table.columns.intersection(regions)]

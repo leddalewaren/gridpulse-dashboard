@@ -170,9 +170,13 @@ def demand(gp: GridPulse, iso="all", hours=None, day=None, by_year=False) -> dic
         if key in MAIN:
             result["notes"] += " For the coming hours use get_ai_forecast."
     elif newest["datetime"] not in expected:
-        result["notes"] += " EIA doesn't have the operator's forecast for the newest hour yet."
+        result["notes"] += (
+            " EIA doesn't have all operators' forecasts for the newest hour."
+            if key == "us48"
+            else " EIA doesn't have the operator's forecast for the newest hour yet."
+        )
     if key == "us48":
-        result["notes"] += " The forecast is the sum of all operators', and hours without one of them are left out."
+        result["notes"] += " The forecast is the sum of all operators', and hours without some of them are left out."
     if usual:
         result["notes"] += f" {demand_model.gap_in_words(key)}"
     return result

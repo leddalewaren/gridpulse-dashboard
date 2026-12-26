@@ -5,12 +5,14 @@ Gas price and storage come from EIA, weather from Open-Meteo (open-meteo.com, fr
 
 from __future__ import annotations
 
+import logging
+
 import pandas as pd
 
 from ._cache import Cache
 from ._http import RetryClient, SourceError, readable
 from ._time import to_local, utc_now
-from .regions import CITIES, MAIN, City
+from .regions import CITIES, MAIN, MORE_PLACES, City
 
 EIA_BASE = "https://api.eia.gov/v2"
 WEATHER_URL = "https://api.open-meteo.com/v1/forecast"
@@ -18,6 +20,13 @@ WEATHER_URL = "https://api.open-meteo.com/v1/forecast"
 # for 42 cities on December 25, 2026, its lows were 2.0°F off and its highs 0.9. Open-Meteo's usual choice was 3.0 and
 # 2.6 off, and stuck at 32°F in cities that were to freeze. For the weather right now the usual choice is better.
 BLEND = "ncep_nbm_conus"
+# The demand forecast gets its weather from the AI model of the European weather centre (ECMWF). With Open-Meteo's usual
+# choice it was worse in every region. For the country it was off by 1.2 instead of 1.1% on the first day, and by 1.8
+# instead of 1.5% on the second. That choice still steps in, for all hours, when the AI model has gaps or is gone.
+AI_MODEL, USUAL = "ecmwf_aifs025_single", "best_match"
+# What the demand forecast needs: the temperature, and the sunlight on a roof that slopes by 25 degrees to the south
+MODEL_VALUES = {"temps": "temperature_2m", "sun": "global_tilted_irradiance"}
+ROOF = {"tilt": 25, "azimuth": 0}
 
 # MMBtu of gas for one MWh in a fairly new combined-cycle plant. This is the figure EIA uses for the spark
 # spread it publishes (eia.gov/todayinenergy/detail.php?id=9911). The U.S. fleet averages about 7.6.
@@ -48,11 +57,13 @@ _SKY = (
 )
 _AT_NIGHT = {"☀️": "🌙", "🌤️": "☁️", "🌦️": "🌧️"}  # the icons with a sun in them
 
+log = logging.getLogger("gridpulse")
 _gas_cache = Cache(ttl=3600, keep=3 * 86400)
 _storage_cache = Cache(ttl=6 * 3600, keep=7 * 86400)
 _now_cache = Cache(ttl=900)
 _hourly_cache = Cache(ttl=1800)
-_history_cache = Cache(ttl=3600, keep=12 * 3600)  # the largest question, and Open-Meteo counts by size
+# The largest question, and Open-Meteo counts by size. A new run of the weather model comes every six hours
+_history_cache = Cache(ttl=3 * 3600, keep=12 * 3600)
 
 
 def sky(code, daytime=True) -> tuple[str, str]:
@@ -65,6 +76,7 @@ def sky(code, daytime=True) -> tuple[str, str]:
 PARTS = {"today": (0, 18), "tonight": (18, 30), "tomorrow": (30, 42)}
 FIRST = [(key, CITIES[key][0]) for key in MAIN]  # one city for each main region
 EVERY = [(key, city) for key, cities in CITIES.items() for city in cities]
+FOR_THE_MODEL = [*EVERY, *((key, city) for key, cities in MORE_PLACES.items() for city in cities)]
 
 
 class MarketClient:
@@ -239,17 +251,40 @@ class MarketClient:
 
     def model_weather(self, days: int) -> tuple[pd.DataFrame, pd.DataFrame]:
         """
-        Temperature and sunlight for the demand model: `days` days back and three days ahead.
-        Two tables with one row per hour and one column per main region, which is the average of its cities, and
+        Temperature and sunlight for the demand model, see `MODEL_VALUES`: `days` days back and three days ahead.
+        Two tables with one row per hour and one column per main region, which is the average of its places, and
         one each for the Southeast, Florida and the West.
         """
-        names = {"temperature_2m": "temp_f", "shortwave_radiation": "sun"}
-        fetch = lambda: self._hourly(EVERY, names, past_days=min(days, 92), forecast_days=4)
+
+        def fetch():
+            # One model for all hours. A change from one to the other would look like a change of the weather
+            try:
+                return self.ai_weather(days)
+            except SourceError as error:
+                if error.status in (None, 429):  # no answer, or too many questions: the other model won't help
+                    raise
+                log.warning("The demand forecast takes Open-Meteo's usual weather model: %s", error)
+                return self._weather_of(USUAL, days)
+
         df = _history_cache.get(days, readable("Open-Meteo", fetch))
-        average = (
-            df.groupby(["datetime", "iso"])[list(names.values())].mean().unstack().dropna(axis="columns", how="all")
-        )
-        return tuple(average[name] for name in names.values())
+        average = lambda places: places.T.groupby(level="iso").mean().T.dropna(axis="columns", how="all")
+        return tuple(average(df[name]) for name in MODEL_VALUES)
+
+    def ai_weather(self, days: int) -> pd.DataFrame:
+        """The AI model's values, place by place. An error if hours are missing until two days from now."""
+        df = self._weather_of(AI_MODEL, days)
+        if df[: pd.Timestamp(utc_now()) + pd.Timedelta(days=2)].isna().any(axis=None):
+            raise SourceError("Open-Meteo", "has gaps in the weather of the AI model", 200)
+        return df
+
+    def _weather_of(self, model: str, days: int) -> pd.DataFrame:
+        """What one weather model says: a row for each hour, and a column for each value, region and place."""
+        names = {theirs: ours for ours, theirs in MODEL_VALUES.items()}
+        span = {"past_days": min(days, 92), "forecast_days": 4}
+        df = self._hourly(FOR_THE_MODEL, names, models=model, **span, **ROOF)
+        df = df.pivot(index="datetime", columns=["iso", "city"], values=[*MODEL_VALUES])
+        # Up to six missing hours are bridged. A place without any value isn't a number to pandas until it is told so
+        return df.astype(float).interpolate(limit=6, limit_area="inside")
 
     def close(self):
         self._eia.close()

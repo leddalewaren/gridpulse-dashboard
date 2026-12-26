@@ -120,6 +120,23 @@ _CITIES = {
              ("Phoenix", "AZ", 33.45, -112.07, "America/Phoenix"), ("Las Vegas", "NV", 36.17, -115.14, _PACIFIC)),
 }
 # fmt: on
+# More places for the demand forecast alone. They made its error on the first day 3 to 4% smaller in these two regions.
+# So much solar power sits on roofs in New England that the clouds matter everywhere, and the Midwest reaches from
+# Canada to the Gulf
+MORE_PLACES = {
+    "isone": (
+        City("Worcester", "MA", 42.26, -71.80, _EAST),
+        City("Providence", "RI", 41.82, -71.41, _EAST),
+        City("Manchester", "NH", 42.99, -71.45, _EAST),
+        City("Portland", "ME", 43.66, -70.26, _EAST),
+        City("Burlington", "VT", 44.48, -73.21, _EAST),
+    ),
+    "miso": (
+        City("Milwaukee", "WI", 43.04, -87.91, _CENTRAL),
+        City("Little Rock", "AR", 34.75, -92.29, _CENTRAL),
+        City("Des Moines", "IA", 41.59, -93.62, _CENTRAL),
+    ),
+}
 # The utilities in each of these last groups. They share its weather, and the forecast takes them together
 GROUPS = {
     "southeast": ("soco", "tva", "duk"),

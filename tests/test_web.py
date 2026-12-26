@@ -111,6 +111,20 @@ def test_the_forecast_starts_where_demand_ends_and_misleading_ones_are_left_out(
     assert atlantic["operator"] and "below this demand" in atlantic["operator_note"]  # a steady gap is no miss
 
 
+def test_the_page_says_why_the_operators_sum_ends_early(page):
+    """It isn't complete between midnight and the morning, and it lacked 13 GW for three weeks in early 2026."""
+
+    class Incomplete(Grid):
+        def load(self, iso="all", hours=48):
+            df = super().load(iso, hours)
+            newest = df.loc[df["type"] == "Demand", "datetime"].max()
+            return df[(df["type"] == "Demand") | (df["datetime"] < newest)]
+
+    whole, incomplete = (page(grid).get("/api/demand?iso=us48").json() for grid in (Grid(), Incomplete()))
+    assert whole["operator"] and whole["operator_note"] is None
+    assert "all operators' forecasts" in incomplete["operator_note"]
+
+
 # ── Trouble ──────────────────────────────────────────────────────────────────
 
 

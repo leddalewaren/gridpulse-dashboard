@@ -17,7 +17,7 @@ import pytest
 from gridpulse import market as module
 from gridpulse._http import SourceError
 from gridpulse.market import EVERY, FIRST, MarketClient, sky
-from gridpulse.regions import CITIES, MAIN, REGIONS
+from gridpulse.regions import CITIES, MAIN, MORE_PLACES, REGIONS
 
 DATA = Path(__file__).parent / "data"
 NOW = "2026-12-25 03:10"
@@ -46,6 +46,9 @@ def storage(stocks=STOCKS, newest_first=True):
     return {"response": {"total": str(len(rows)), "data": rows}}
 
 
+SUN = 500  # so much larger are the numbers of the pretend sunlight than those of the temperature
+
+
 class Sky:
     """Plays Open-Meteo. Every place is one degree warmer each hour, and starts at its own latitude."""
 
@@ -61,11 +64,13 @@ class Sky:
             first = self.now.replace(hour=0) - dt.timedelta(days=int(asked["past_days"]))
             hours = 24 * (int(asked["past_days"]) + int(asked["forecast_days"]))
         times = [f"{first + dt.timedelta(hours=h):%Y-%m-%dT%H:%M}" for h in range(hours)]
+        warmer = 10 if asked.get("models") == "best_match" else 0  # its usual choice is ten degrees too warm
+        above = {name: warmer + SUN * ("irradiance" in name) for name in asked["hourly"].split(",")}
         return [
             {
                 "hourly": {
                     "time": times,
-                    **{name: [float(lat) + h for h in range(hours)] for name in asked["hourly"].split(",")},
+                    **{name: [float(lat) + h + off for h in range(hours)] for name, off in above.items()},
                 }
             }
             for lat in asked["latitude"].split(",")
@@ -277,7 +282,7 @@ def test_the_coming_hours_are_from_the_weather_services_blend_and_now_is_not(mar
     web.on("open-meteo.com", [{"current": {}}] * len(EVERY))
     market.weather()
     asked = [r.url.params for r in web.asked("open-meteo")]
-    assert [params.get("models") for params in asked] == ["ncep_nbm_conus", None, None]
+    assert [params.get("models") for params in asked] == ["ncep_nbm_conus", "ecmwf_aifs025_single", None]
     assert "forecast_hours" in asked[0] and "past_days" in asked[1] and "current" in asked[2]
 
 
@@ -294,8 +299,25 @@ def test_the_model_gets_days_back_and_three_days_ahead(market):
     assert temps.index[0] == T("2026-12-15 00:00") and temps.index[-1] == T("2026-12-28 23:00")
     assert len(temps) == 14 * 24 and temps.index.is_monotonic_increasing and set(temps.columns) == set(CITIES)
     # A region has the average of its cities, and in this pretend world the first hour is as warm as the latitude
-    north = {key: sum(city.lat for city in cities) / len(cities) for key, cities in CITIES.items()}
-    assert temps.iloc[0].to_dict() == pytest.approx(north) and sun.iloc[0].to_dict() == pytest.approx(north)
+    places = {key: [city.lat for city in (*cities, *MORE_PLACES.get(key, ()))] for key, cities in CITIES.items()}
+    north = {key: sum(lats) / len(lats) for key, lats in places.items()}
+    assert temps.iloc[0].to_dict() == pytest.approx(north)
+    assert (sun.iloc[0] - SUN).to_dict() == pytest.approx(north)
+
+
+def test_what_the_demand_forecast_asks_for(market, web, monkeypatch):
+    """The sunlight is the one on a roof that slopes to the south, and not the one on flat ground."""
+    market.model_weather(200)
+    asked = dict(web.asked("open-meteo")[0].url.params)
+    assert asked["models"] == "ecmwf_aifs025_single" and asked["hourly"] == "temperature_2m,global_tilted_irradiance"
+    assert (asked["tilt"], asked["azimuth"]) == ("25", "0")
+    assert (asked["past_days"], asked["forecast_days"]) == ("92", "4")  # more days back than 92 aren't there
+    assert len(asked["latitude"].split(",")) == len(asked["longitude"].split(",")) == 54
+    # The model runs every six hours, and this question counts as 230 of the 10,000 that are free each day
+    for hours, questions in ((2, 1), (2, 2)):
+        wait(monkeypatch, module._history_cache, hours)
+        market.model_weather(200)
+        assert len(web.asked("open-meteo")) == questions
 
 
 def test_a_city_without_a_forecast_is_left_out_and_nothing_is_made_up(market, web):
@@ -304,6 +326,67 @@ def test_a_city_without_a_forecast_is_left_out_and_nothing_is_made_up(market, we
     assert set(market.weather_forecast()["city"]) == {city.name for _, city in EVERY} - {"Los Angeles"}
     others = [city.lat for city in REGIONS["caiso"].cities[1:]]
     assert market.model_weather(10)[0]["caiso"].iloc[0] == pytest.approx(sum(others) / len(others))
+
+
+TO_NOW = 10 * 24 + 3  # hours from the start of the pretend weather to this one
+
+
+@pytest.mark.parametrize(
+    "first, hours, warmer",
+    [(50, 6, 0), (50, 7, 10), (TO_NOW + 20, 1, 0), (TO_NOW + 20, 7, 10), (TO_NOW + 49, 7, 0)],
+)
+def test_a_long_hole_in_the_ai_models_weather_brings_the_usual_model(market, web, caplog, first, hours, warmer):
+    """Up to six missing hours are bridged. With seven, all hours come from the usual model, and the log says so."""
+    play, missing = Sky(NOW), slice(first, first + hours)
+
+    def with_gaps(request):
+        answer = play(request)
+        for place in answer if request.url.params["models"] == module.AI_MODEL else []:
+            for name in module.MODEL_VALUES.values():
+                values = place["hourly"][name]
+                values[missing] = [None] * len(values[missing])
+        return answer
+
+    web.on("open-meteo.com", with_gaps)
+    temps, sun = (table["bpa"][: T(NOW) + pd.Timedelta(days=2)] for table in market.model_weather(10))
+    north = sum(city.lat for city in CITIES["bpa"]) / len(CITIES["bpa"])
+    assert len(temps) == len(sun) == TO_NOW + 49
+    for values, start in ((temps, north + warmer), (sun, north + warmer + SUN)):
+        assert values.tolist() == pytest.approx([start + hour for hour in range(len(values))])
+    assert ("usual weather model: Open-Meteo has gaps" in caplog.text) == bool(warmer)
+
+
+@pytest.mark.parametrize("places, names", [(54, 2), (54, 1), (1, 2)])
+def test_empty_columns_of_the_ai_model_bring_the_usual_model(market, web, caplog, places, names):
+    """Everything is empty, there is no sunlight, or one place of 54 has no values."""
+    play = Sky(NOW)
+
+    def with_nothing(request):
+        answer = play(request)
+        for place in answer[:places] if request.url.params["models"] == module.AI_MODEL else []:
+            for name in [*module.MODEL_VALUES.values()][-names:]:
+                place["hourly"][name] = [None] * len(place["hourly"][name])
+        return answer
+
+    web.on("open-meteo.com", with_nothing)
+    north = sum(city.lat for city in CITIES["bpa"]) / len(CITIES["bpa"])
+    assert market.model_weather(10)[0]["bpa"].iloc[0] == pytest.approx(north + 10)
+    assert "usual weather model: Open-Meteo has gaps" in caplog.text
+
+
+@pytest.mark.parametrize("status, questions", [(400, 2), (500, 4), (429, 3)])
+def test_the_usual_model_steps_in_when_the_ai_model_is_gone(market, web, status, questions):
+    """Open-Meteo answers an unknown name with error 400. After too many questions, one more would be no help."""
+    play = Sky(NOW)
+    gone = lambda request: status if request.url.params["models"] == module.AI_MODEL else play(request)
+    web.on("open-meteo.com", gone)
+    if status == 429:
+        with pytest.raises(SourceError, match="429"):
+            market.model_weather(10)
+    else:
+        north = sum(city.lat for city in CITIES["bpa"]) / len(CITIES["bpa"])
+        assert market.model_weather(10)[0]["bpa"].iloc[0] == pytest.approx(north + 10)
+    assert len(web.asked("open-meteo")) == questions
 
 
 def test_a_region_without_any_weather_has_no_column(market, web):

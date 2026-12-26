@@ -1,6 +1,9 @@
 """The replay of past days: it must not know anything that nobody knew at that hour."""
 
 import importlib.util
+import json
+import sys
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import numpy as np
@@ -8,11 +11,17 @@ import pandas as pd
 import pytest
 
 from gridpulse import demand_model
-from gridpulse.regions import EVERYWHERE, GROUPS, MAIN, REGIONS
+from gridpulse.regions import CITIES, EVERYWHERE, GROUPS, MAIN, REGIONS
 
-spec = importlib.util.spec_from_file_location("backtest", Path(__file__).parents[1] / "scripts" / "backtest.py")
-backtest = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(backtest)
+
+def script(name):
+    spec = importlib.util.spec_from_file_location(name, Path(__file__).parents[1] / "scripts" / f"{name}.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+backtest = script("backtest")
 HOUR, DAY = pd.Timedelta(hours=1), pd.Timedelta(days=1)
 T = pd.Timestamp
 
@@ -52,9 +61,62 @@ def test_no_region_has_a_forecast_before_its_time(day):
             assert (seen[key].notna().to_numpy() == known(key, times, now)).all(), (key, now)
 
 
-def country(now):
+def test_every_hour_has_the_newest_weather_that_was_out():
+    """A run of the weather model counts from seven hours after its start."""
+    now = T("2026-12-15 20:00")
+    times = pd.date_range(now - 10 * DAY, now + 3 * DAY, freq="h")
+    weather = {("temps", lead): pd.DataFrame({"pjm": i}, times) for i, lead in enumerate(backtest.LEADS)}
+    seen = backtest.as_seen(weather, "temps", now)["pjm"]
+    assert seen.index.equals(times[times <= now + 65 * HOUR])  # every hour once
+    for days, newest in enumerate((now - 7 * HOUR, now + 17 * HOUR, now + 41 * HOUR, now + 65 * HOUR)):
+        assert seen[seen == days].index[-1] == newest
+
+
+def test_the_archive_is_asked_for_every_day_once_and_for_the_same_weather(web):
+    """The page and the replay must use the same weather model, and the same sunlight on a roof."""
+    start, end = T("2025-10-12"), T("2026-12-23")
+
+    def answer(request):
+        asked = dict(request.url.params)
+        hours = pd.date_range(asked["start_date"], T(asked["end_date"]) + 23 * HOUR, freq="h")
+        level = 1000 * ("irradiance" in asked["hourly"].split(",")[0])
+        names = asked["hourly"].split(",")
+        assert names[:4] == ["temperature_2m"] + [f"temperature_2m_previous_day{days}" for days in (1, 2, 3)]
+        rows = {name: [level + 100 * i + float(asked["latitude"])] * len(hours) for i, name in enumerate(names)}
+        return {"hourly": {"time": [f"{hour:%Y-%m-%dT%H:%M}" for hour in hours], **rows}}
+
+    web.on("previous-runs-api.open-meteo.com", answer)
+    weather = backtest.read_weather(start, end)
+    asked = [dict(request.url.params) for request in web.asked("previous-runs-api")]
+    assert {params["models"] for params in asked} == {"ecmwf_aifs025_single"}
+    assert {(params["tilt"], params["azimuth"]) for params in asked} == {("25", "0")}
+    assert len({(params["latitude"], params["longitude"]) for params in asked}) == 54
+    boston = sorted((p["start_date"], p["end_date"]) for p in asked if p["latitude"] == "42.36")
+    days = [day for first, last in boston for day in pd.date_range(first, last)]
+    assert days == list(pd.date_range(start, end))
+    order = [("temps", lead) for lead in backtest.LEADS] + [("sun", lead) for lead in backtest.LEADS]
+    north = sum(city.lat for city in CITIES["bpa"]) / len(CITIES["bpa"])
+    for i, key in enumerate(order):
+        assert weather[key]["bpa"].tolist() == pytest.approx([north + 100 * i] * (24 * len(days)))
+
+
+def test_the_special_days_are_learned_with_the_same_sunlight(web):
+    hours = [f"2026-12-20T{hour:02}:00" for hour in range(24)]
+    web.on(
+        "archive-api.open-meteo.com",
+        lambda r: {"hourly": dict.fromkeys(r.url.params["hourly"].split(","), 1.0) | {"time": hours}},
+    )
+    temps, sun = script("holidays").read_weather(T("2026-12-20"))
+    asked = [dict(request.url.params) for request in web.asked("archive-api")]
+    assert {(p["hourly"], p["tilt"], p["azimuth"]) for p in asked} == {
+        ("temperature_2m,global_tilted_irradiance", "25", "0")
+    }
+    assert set(temps) == set(sun) == set(MAIN) - {"caiso"}
+
+
+def country(now, days=70):
     """Made-up demand, forecasts and weather for all regions, from 70 days before `now` to three days after."""
-    times = pd.date_range(now - 70 * DAY, now + 3 * DAY, freq="h")
+    times = pd.date_range(now - days * DAY, now + 3 * DAY, freq="h")
     clock, day = np.asarray(times.hour), np.arange(len(times)) / 24
     temps = pd.DataFrame(
         {key: 55 + 2 * i + 12 * np.sin(clock / 24 * 2 * np.pi) for i, key in enumerate((*MAIN, *GROUPS))}, times
@@ -65,7 +127,7 @@ def country(now):
     }
     demand = pd.DataFrame(mw, times)
     demand["us48"] = 1.15 * demand.sum(axis=1)
-    weather = {(name, lead): temps for name in backtest.VALUES for lead in backtest.LEADS}
+    weather = {(name, lead): temps for name in backtest.MODEL_VALUES for lead in backtest.LEADS}
     return demand, demand * 1.01, weather
 
 
@@ -81,10 +143,10 @@ def test_absurd_numbers_in_everything_unknown_change_no_forecast(now, monkeypatc
     demand.loc[now - HOUR :] = 1.0  # the newest known hour is two hours old
     for key in operators:
         operators.loc[~known(key, operators.index, now), key] = 1.0
-    # What was known, and what had been forecast by `now`, one and two days before each hour
+    # What was out by `now`: a run of the weather model comes seven hours after its start
     wrong = {key: table.copy() for key, table in weather.items()}
     for (_, lead), table in wrong.items():
-        table.loc[now + {"known": 1, "day1": 25, "day2": 49}[lead] * HOUR :] = 999.0
+        table.loc[now + {"known": -6, "day1": 18, "day2": 42, "day3": 66}[lead] * HOUR :] = 999.0
     backtest.replay((now, demand, operators, wrong))
     assert set(seen[0]) == {*MAIN, "us48"}
     for key in seen[0]:
@@ -100,6 +162,33 @@ def test_hours_without_a_real_reading_are_no_truth():
     count = rows.groupby("iso")["ours"].count()
     assert count["us48"] == count["spp"] == 45 and count["pjm"] == 48
     assert set(rows["iso"]) == {*MAIN, "us48"} <= set(EVERYWHERE)
+
+
+def test_moments_without_weather_are_left_out_and_not_counted(monkeypatch, tmp_path):
+    """Open-Meteo's archive has gaps. Two weeks in April 2026 lack the sunlight that was forecast three days before."""
+    end = T("2026-12-20")
+    demand, operators, weather = country(end, days=440)
+    weather["sun", "day3"] = weather["sun", "day3"].copy()
+    weather["sun", "day3"].loc["2026-04-17":"2026-07-30"] = np.nan
+    demand.loc["2026-11-01":"2026-11-07", "spp"] = np.nan  # so the country has no real total on November 3
+    monkeypatch.setattr(backtest, "read_demand", lambda first, last: (demand, operators))
+    monkeypatch.setattr(backtest, "read_weather", lambda first, last: weather)
+    monkeypatch.setattr(backtest, "ProcessPoolExecutor", ThreadPoolExecutor)
+    monkeypatch.setattr(demand_model, "STORED", tmp_path / "backtest.json")
+    monkeypatch.setattr(sys, "argv", ["backtest.py", "--moments", "8", "--end", "2026-12-20"])
+    backtest.main()
+    found = json.loads((tmp_path / "backtest.json").read_text())
+    # The four moments are on January 26, April 30, August 1 and November 3
+    assert (found["moments"], found["from"], found["to"]) == (3, "Jan 26, 2026", "Nov 3, 2026")
+    assert set(found["regions"]) == {*MAIN, "us48"} and found["regions"]["us48"]["error_day_1"] < 3
+    count = {key: row["moments"] for key, row in found["regions"].items()}
+    assert count == dict.fromkeys(MAIN, 3) | {"spp": 2, "us48": 2}
+    monkeypatch.setattr(demand_model, "backtest", lambda: found)
+    assert "on 2 moments" in demand_model.typical_error("us48") and "on 3 moments" in demand_model.typical_error("pjm")
+    # Any other period, such as a summer that nobody looked at before
+    monkeypatch.setattr(sys, "argv", ["backtest.py", "--moments", "2", "--begin", "2026-08-01", "--end", "2026-12-20"])
+    backtest.main()
+    assert json.loads((tmp_path / "backtest.json").read_text())["from"] == "Oct 10, 2026"
 
 
 def test_yesterday_may_copy_an_estimate():
@@ -132,7 +221,7 @@ def test_the_operators_gap_is_learned_from_the_past_only():
 def test_southern_companys_rewritten_forecasts_are_not_used():
     now = T("2026-12-15 20:00")
     demand, operators, weather = country(now)
-    temps, sun = (backtest.as_seen(weather, name, now) for name in backtest.VALUES)
+    temps, sun = (backtest.as_seen(weather, name, now) for name in backtest.MODEL_VALUES)
     changed = operators.copy()
     changed["us48"] += 0.5 * changed["soco"]
     changed["soco"] *= 1.5
