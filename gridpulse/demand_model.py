@@ -1,17 +1,26 @@
-"""GridPulse's own forecast of hourly electricity demand, up to 48 hours ahead.
+"""GridPulse's forecast of hourly electricity demand, up to 48 hours ahead.
 
 It is a regression, refitted every time from the newest data:
 
-1. Take the last 56 days of demand, and the weather over the same days: the average of two to five large cities
-   in the region. The Lower 48 total uses these averages of all eight regions, and of the Southeast and Florida.
+1. Take the last 56 days of demand, and the weather over the same days: the average of two to six large cities
+   in the area.
 2. Explain demand by three things: the hour of the day, the kind of day (workday, Saturday, or Sunday and
    holiday), and the weather. Weather means how cold or hot it is now, was in the last 12 hours and in the
-   last two days, because buildings cool down and heat up slowly. It also means sunlight, because solar
-   panels on roofs lower what the grid has to deliver. Recent days count more than old ones. Ten days a
-   year, such as Thanksgiving, also follow a curve learned from past years (see holidays.py).
+   last two days, because buildings cool down and heat up slowly. Each quarter of the day has an effect of its own
+   for the cold and the heat of the hour. It also means sunlight, because solar panels on roofs lower what the grid
+   has to deliver. Recent days count more than old ones. Ten days a year, such as Thanksgiving, also follow a curve
+   learned from past years (see holidays.py).
 3. Put the weather forecast into that formula to get the coming hours.
 4. Correct it by how far the formula has just been off. The miss of the last hour counts fully at first and
-   fades out over the next hours. What stays is part of yesterday's miss, above all at the same hour.
+   fades out over the next hours. What stays is part of yesterday's miss, half of it at the same hour and half on
+   average.
+5. Until midnight, EIA has the grid operator's own forecast. It is put right by its usual gap to the demand and by its
+   newest miss, and then counts twice as much as GridPulse's. In most regions, the two together are better than either.
+
+The Lower 48 states are the sum of such forecasts: for the eight main regions, for the utilities of the Southeast, of
+Florida and of the West, and for the rest, an eighth of the total. Each part sees only its own weather. One regression
+for the total, with the weather of ten areas in it, was off by 1.7% on the first day, and the sum by 1.3%. That is what
+the split is for: with a stronger penalty on the weather alone, one regression comes close to the sum.
 
 How good it is has been measured with `scripts/backtest.py`, and the result is in backtest.json.
 """
@@ -26,6 +35,7 @@ import numpy as np
 import pandas as pd
 
 from . import holidays
+from .regions import CITIES, EVERYWHERE, GROUPS, LOWER_48, MAIN
 
 DAYS = 56  # how much history the regression sees
 HALF_LIFE = 28  # days after which an hour counts half as much
@@ -36,6 +46,13 @@ MOST_HOURS = 48
 COMFORT = ((60, 65), (45, 78))
 AVERAGES = (1, 12, 48)  # temperature now, and its average over the last 12 and 48 hours
 SHRINK = 0.1  # keeps the regression from reading too much into a few odd hours
+FADE = 8  # hours in which the newest miss fades to a third
+OPERATOR = 2 / 3  # how much the operator's forecast counts beside GridPulse's own, while there is one
+# About a week later, EIA's copies of Southern Company's forecasts are replaced by numbers that nearly equal the demand.
+# They were 1% off then, and 4% in the newest week of December 2026. What they were worth can't be measured, so they
+# aren't used. None of the other 17 does this.
+REWRITTEN = ("soco",)
+HOUR = pd.Timedelta(hours=1)
 
 STORED = Path(__file__).with_name("backtest.json")
 
@@ -129,9 +146,104 @@ def forecast(
     by_hour = np.mean([np.roll(recent, shift) for shift in range(-2, 3)], axis=0)
     steps = np.arange(len(ahead))
     lasting = 0.4 * by_hour[steps % 24] + 0.4 * recent.mean()
-    correction = lasting + (missed.iloc[-1] - lasting[0]) * np.exp(-steps / 8)
+    correction = lasting + (missed.iloc[-1] - lasting[0]) * np.exp(-steps / FADE)
     expected = middle + (future * effect).sum(axis=1) + correction + holidays.effect(_local(ahead, tz), curves)
     return pd.Series(np.exp(expected), index=ahead, name="mw")
+
+
+def without_usual_gap(
+    operator: pd.Series, demand: pd.Series, hours: pd.DatetimeIndex, tz: str, newest_miss: bool = False
+) -> pd.Series | None:
+    """
+    The operator's forecast for `hours`, without how far it usually lies above or below the demand: the middle between
+    its gap at this hour of the day and its gap at all hours, over the last four weeks. With `newest_miss`, also with
+    how far it has just been off, which counts fully at first and fades out, as in GridPulse's own forecast.
+
+    None if there is no forecast for these hours, or not enough to know the gap.
+    """
+    now = demand.last_valid_index()
+    share = (demand / operator)[now - pd.Timedelta(days=28) : now]
+    share = np.log(share[share > 0])
+    if len(share) < 24 * 12 or operator.reindex(hours).notna().sum() == 0:
+        return None
+    hour_of_day = lambda times: _local(times, tz).hour
+    by_hour = share.groupby(hour_of_day(share.index)).median().reindex(range(24)).fillna(share.median()).to_numpy()
+    usual = lambda times: (by_hour[hour_of_day(times)] + share.median()) / 2
+    right = usual(hours)
+    if newest_miss:
+        right = right + (share.iloc[-1] - usual(share.index[-1:])[0]) * np.exp(-np.arange(len(hours)) / FADE)
+    return operator.reindex(hours) * np.exp(right)
+
+
+def meet_operator(ours: pd.Series, demand: pd.Series, operator: pd.Series, tz: str) -> pd.Series:
+    """
+    GridPulse's forecast and the operator's together, for as long as there is one. After that, what the two differed by
+    in the last six hours fades out.
+    """
+    theirs = without_usual_gap(operator, demand, ours.index, tz, newest_miss=True)
+    if theirs is None:
+        return ours
+    apart = np.log(theirs / ours).interpolate(limit_area="inside")
+    end = apart.last_valid_index()
+    hours_after = np.clip(np.asarray((ours.index - end) / HOUR), 0, None)
+    afterwards = apart[:end].iloc[-6:].mean() * np.exp(-hours_after / 12)
+    return ours * np.exp(OPERATOR * apart.where(hours_after == 0, afterwards).fillna(0))
+
+
+def everywhere(
+    demand: pd.DataFrame, operators: pd.DataFrame, temps: pd.DataFrame, sun: pd.DataFrame, until: pd.Timestamp
+) -> dict[str, pd.Series]:
+    """
+    The forecast of every main region, and of "us48", the sum of all parts of the country. What can't be forecast,
+    because it has too little recent data or no weather, is left out.
+
+    demand    : MW by hour, with one column per region and "us48".
+    operators : the operators' own forecasts, in the same shape.
+    temps, sun: as in `forecast`, with one column per main region and one per group in `regions.GROUPS`.
+    """
+    found = {}
+    for key in demand.columns.intersection(MAIN).intersection(temps.columns):
+        try:
+            found[key] = forecast(demand[key], temps[[key]], sun[[key]], EVERYWHERE[key].tz, until)
+        except ValueError:
+            continue
+        if key in operators and operator_gap(key) is None:
+            found[key] = meet_operator(found[key], demand[key], operators[key], EVERYWHERE[key].tz)
+    if "us48" in demand:
+        try:
+            found["us48"] = _nation(demand, operators, found, temps, sun, until)
+        except ValueError:
+            pass
+    return found
+
+
+def _nation(demand, operators, found: dict[str, pd.Series], temps, sun, until: pd.Timestamp) -> pd.Series:
+    """
+    The Lower 48 as the sum of its parts: the main regions, the groups of utilities, and what is left of the total. A
+    region without recent data stays in what is left.
+    """
+    operators = operators.reindex(columns=demand.columns)
+    usable = operators.copy()
+    usable[usable.columns.intersection(REWRITTEN)] = np.nan
+    recent = demand.iloc[-14 * 24 :].notna().mean() > 0.5
+    total = lambda table, keys: table[keys].sum(axis=1, min_count=len(keys))
+
+    def add(mw: pd.Series, theirs: pd.Series, places: list[str], tz: str) -> None:
+        parts.append((mw, meet_operator(forecast(mw, temps[places], sun[places], tz, until), mw, theirs, tz)))
+
+    counted = [key for key in found if recent[key]]
+    parts = [(demand[key], found[key]) for key in counted]
+    groups = [name for name in GROUPS if name in temps]
+    for name in groups:
+        if utilities := [key for key in GROUPS[name] if recent.get(key)]:
+            add(total(demand, utilities), total(usable, utilities), [name], CITIES[name][0].tz)
+            counted += utilities
+    left = lambda table: table["us48"] - total(table, counted)
+    add(left(demand), left(operators), groups, LOWER_48.tz)
+    # Some parts are an hour or two ahead of the total. Where they have a reading, it counts, and not the forecast
+    hours = pd.date_range(demand["us48"].last_valid_index() + HOUR, until, freq="h")
+    lines = (mw.combine_first(line).reindex(hours).interpolate(limit_direction="both") for mw, line in parts)
+    return sum(lines).rename("mw")
 
 
 # ── What the backtest found ──────────────────────────────────────────────────
@@ -203,14 +315,25 @@ def typical_error(region: str = "us48") -> str:
         f"{row['yesterday_day_2']}%."
     )
     if operator_gap(region) is None:
-        whose = "The operators' own forecasts were" if region == "us48" else "The operator's own forecast was"
+        whose = (
+            "Without their usual gap to the demand, the operators' own forecasts were"
+            if region == "us48"
+            else "Without its usual gap to the demand, the operator's own forecast was"
+        )
         theirs, ours = row["operators_day_1"], row["error_day_1_beside_operators"]
-        better = "better" if theirs < ours else "worse" if theirs > ours else "just as good"
+        better = "just as good" if theirs == ours else "better" if theirs < ours else "worse"
+        better = f"a little {better}" if 0 < abs(theirs - ours) < 0.25 else better
         text += f" {whose} {better} on the first day, off by {theirs}% against {ours}% over the same hours."
+        text += " From the morning to midnight, when EIA has "
+        text += (
+            "them, they count for two thirds of GridPulse's in most parts of the country."
+            if region == "us48"
+            else "it, it counts for two thirds of GridPulse's."
+        )
     if region == "us48" and (special := result.get("special_days")):
         text += (
-            f" On ten special days a year, such as Thanksgiving and Christmas, this forecast was off by "
-            f"{special['with']}% in years it hadn't seen, and would have been off by {special['without']}% without "
-            "what it has learned about them."
+            f" On ten special days a year, such as Thanksgiving and Christmas, the forecasts of seven regions were off "
+            f"by {special['with']}% on average in years they hadn't seen, with the weather as it turned out. Without "
+            f"what they have learned about these days it would have been {special['without']}%."
         )
     return text

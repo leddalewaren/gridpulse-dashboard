@@ -2,21 +2,32 @@
 
     python scripts/backtest.py
 
-It picks moments spread over a year, at all hours of the day. For each one it makes a 48-hour forecast
+It picks moments spread over a year, at every second hour of the day. For each one it makes a 48-hour forecast
 from what was known then: demand up to two hours before, and the weather forecast as it was published one
-and two days ahead (Open-Meteo keeps those). One thing is a little too kind: the demand includes corrections
-that EIA made later, because it doesn't keep its first versions. Then it compares with what really happened.
+and two days ahead (Open-Meteo keeps those). Then it compares with what really happened. Hours in which EIA had no
+reading and shows an estimate don't count.
+
+Three things aren't quite as in real life:
+
+- The demand includes corrections that EIA made later, because it doesn't keep its first versions. That is a little too
+  kind, above all in the Midwest. See `FIRST_COUNT` in eia.py.
+- For the second day, the weather forecast is two full days old. Open-Meteo takes that from another weather model,
+  which ran 2°F too warm in most months. The real forecast has it for the last eight of its 48 hours only, so the
+  replay is too strict there.
+- Settings such as the 56 days were chosen on some of these days, and the curves of the special days were learned from
+  this year, too. Both matter little: on 60 moments in days that weren't used for any setting (`--moments 120`), the
+  country's error was 1.3% on the first day and 2.2% on the second, against 1.2% and 2.4% here.
+
 For scale it does the same for three rivals: the same hour yesterday, the same hour last week, and the grid
 operators' own day-ahead forecast from EIA.
 
-The comparison with the operators has two traps. Some forecasts lie above or below EIA's demand all year, often because
-the two don't count the same things. The Midwest's is 2% higher, but by the operator's own count of demand it is right
-on average. Anyone can take out such a gap, so the usual one of the four weeks before each moment is taken out. And
-both sides count only the hours for which there is an operator's forecast. The sum of all of them has gaps, where one of
-them is missing.
+The comparison with the operators has three traps. Some forecasts lie above or below EIA's demand all year, often
+because the two don't count the same things. The Midwest's is 2% higher, but by the operator's own count of demand it is
+right on average. Anyone can take out such a gap, so it is taken out, in the same way as inside GridPulse's forecast.
+Both sides count only the hours for which there is an operator's forecast. And the national sum leaves out Southern
+Company, see `REWRITTEN` in demand_model.py.
 
-The model's settings were chosen on half of the moments. The numbers it writes come from the other half.
-Needs EIA_API_KEY. Takes about five minutes, most of it for reading the weather of 42 cities.
+Needs EIA_API_KEY. Takes about five minutes, most of it for reading the weather of 46 cities.
 """
 
 from __future__ import annotations
@@ -40,7 +51,7 @@ from gridpulse import demand_model
 from gridpulse._http import RetryClient
 from gridpulse.caiso import CAISOClient
 from gridpulse.eia import EIAClient
-from gridpulse.regions import CITIES, EVERYWHERE, MAIN
+from gridpulse.regions import CITIES, EVERYWHERE, MAIN, REGIONS
 
 SERIES = [*MAIN, "us48"]
 HOUR, DAY = pd.Timedelta(hours=1), pd.Timedelta(days=1)
@@ -68,7 +79,7 @@ def read_weather(start: pd.Timestamp, end: pd.Timestamp) -> dict[tuple[str, str]
     places = [(key, city) for key, cities in CITIES.items() for city in cities]
     parts = []
     for first in pd.date_range(start, end, freq="90D"):
-        time.sleep(30 if parts else 0)  # one of these counts as 270 requests, and 600 a minute are free
+        time.sleep(30 if parts else 0)  # one of these counts as 300 requests, and 600 a minute are free
         answer = client.get(
             "https://previous-runs-api.open-meteo.com/v1/forecast",
             params={
@@ -99,26 +110,64 @@ def as_seen(weather: dict, name: str, now: pd.Timestamp) -> pd.DataFrame:
     )
 
 
+def published(operators: pd.DataFrame, now: pd.Timestamp) -> pd.DataFrame:
+    """
+    The operators' forecasts that EIA had at `now`: for every hour of a day on the operator's own clock, "typically
+    available by 11:00 a.m. eastern time" of the same day (eia.gov/electricity/930-content/about.html).
+    """
+    seen = {}
+    for key, mw in operators.items():
+        # The Midwest's operator keeps Eastern Standard Time all year
+        today = now.tz_localize("UTC").tz_convert("Etc/GMT+5" if key == "miso" else EVERYWHERE[key].tz).normalize()
+        out = pd.Timestamp(f"{today:%Y-%m-%d} 11:00", tz="America/New_York") <= now.tz_localize("UTC")
+        midnight = today + pd.DateOffset(days=int(out))
+        seen[key] = mw[: midnight.tz_convert("UTC").tz_localize(None)]
+    return pd.DataFrame(seen)
+
+
 def replay(job) -> list[dict]:
-    """The errors in percent of one 48-hour forecast and its rivals."""
-    key, now, demand, operators, weather = job
+    """The errors in percent of the 48-hour forecasts of one moment, and those of their rivals."""
+    now, demand, operators, weather = job
+    known = demand[now - (demand_model.DAYS + 2) * DAY : now - 2 * HOUR]
+    temps, sun = (as_seen(weather, name, now) for name in VALUES)
+    ours = demand_model.everywhere(known, published(operators, now), temps, sun, now + 48 * HOUR)
+    # The truth is readings only. Where a region has none, the total holds an estimate, often the operator's forecast
+    real = demand.assign(us48=demand["us48"].where(demand[list(REGIONS)].notna().all(axis=1)))
+    return [
+        row
+        for key in SERIES
+        for row in _errors(key, now, ours[key], demand[key], real[key], _theirs(key, now, demand, operators))
+    ]
+
+
+def _theirs(key: str, now: pd.Timestamp, demand: pd.DataFrame, operators: pd.DataFrame) -> pd.DataFrame:
+    """The operator's forecast of the next 48 hours as a share of the demand: as listed, and without its usual gap."""
+    mw, planned = demand[key], operators[key]
+    if key == "us48":  # without the forecasts that were replaced later, which would flatter the sum
+        for other in demand_model.REWRITTEN:
+            mw, planned = mw - demand[other], planned - operators[other]
     hours = pd.date_range(now + HOUR, now + 48 * HOUR, freq="h")
-    known = demand[: now - 2 * HOUR].dropna()
-    known = known[known.index > known.index[-1] - demand_model.DAYS * DAY]
-    cities = list(CITIES) if key == "us48" else [key]
-    temps, sun = (as_seen(weather, name, now)[cities] for name in VALUES)
-    ours = demand_model.forecast(known, temps, sun, EVERYWHERE[key].tz, hours[-1])
+    fair = demand_model.without_usual_gap(planned, mw[: now - 2 * HOUR], hours, EVERYWHERE[key].tz)
+    fair = pd.Series(np.nan, index=hours) if fair is None else fair
+    return pd.DataFrame(
+        {"operators": fair / mw.reindex(hours), "as_listed": planned.reindex(hours) / mw.reindex(hours)}
+    )
+
+
+def _errors(key: str, now: pd.Timestamp, ours, demand: pd.Series, real: pd.Series, theirs: pd.DataFrame) -> list[dict]:
+    """`demand` is what a rival may copy, estimates included. Only `real` readings are the truth."""
+    hours = pd.date_range(now + HOUR, now + 48 * HOUR, freq="h")
+    last = demand[: now - 2 * HOUR].last_valid_index()
     back = lambda hour, days: demand.get(hour - days * DAY)
-    yesterday = [back(t, int(np.ceil((t - known.index[-1]) / DAY))) for t in hours]
-    usual_gap = (demand / operators)[now - 28 * DAY : now - 2 * HOUR].median()
+    yesterday = [back(t, int(np.ceil((t - last) / DAY))) for t in hours]
+    truth = real.reindex(hours).to_numpy()
     rivals = {
         "ours": ours.reindex(hours).to_numpy(),
         "yesterday": np.array(yesterday, float),
         "last_week": demand.reindex(hours - 7 * DAY).to_numpy(),
-        "operators": operators.reindex(hours).to_numpy() * usual_gap,
-        "as_listed": operators.reindex(hours).to_numpy(),
+        "operators": theirs["operators"].to_numpy() * truth,
+        "as_listed": theirs["as_listed"].to_numpy() * truth,
     }
-    truth = demand.reindex(hours).to_numpy()
     return [
         {"iso": key, "ahead": i + 1, **{name: (values[i] / truth[i] - 1) * 100 for name, values in rivals.items()}}
         for i in range(48)
@@ -128,7 +177,7 @@ def replay(job) -> list[dict]:
 
 def main():
     options = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    options.add_argument("--moments", type=int, default=120)
+    options.add_argument("--moments", type=int, default=1472)
     options.add_argument("--end", default=f"{dt.date.today() - dt.timedelta(days=4):%Y-%m-%d}")
     options.add_argument("--dry-run", action="store_true", help="print the result and don't write it")
     options.add_argument("--tuning-half", action="store_true", help="score the half used for choosing the settings")
@@ -146,9 +195,9 @@ def main():
         (begin + i * (end - begin) / args.moments).normalize() + (i * 7 % 24) * HOUR for i in range(args.moments)
     ]
     moments = moments[0 if args.tuning_half else 1 :: 2]
-    jobs = [(key, now, demand[key], operators[key], weather) for key in SERIES for now in moments]
+    jobs = [(now, demand, operators, weather) for now in moments]
     with ProcessPoolExecutor(min(6, os.cpu_count() or 1)) as pool:
-        errors = pd.DataFrame([row for rows in pool.map(replay, jobs, chunksize=10) for row in rows])
+        errors = pd.DataFrame([row for rows in pool.map(replay, jobs, chunksize=2) for row in rows])
 
     ways = ["ours", "yesterday", "last_week", "operators", "as_listed"]
     size = errors[ways].abs().assign(iso=errors["iso"], ahead=errors["ahead"])

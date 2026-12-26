@@ -5,6 +5,7 @@ import threading
 import time
 
 import httpx
+import numpy as np
 import pandas as pd
 import pytest
 
@@ -161,6 +162,43 @@ def test_after_midnight_the_newest_hours_can_repeat_an_older_one(eia):
     assert 2 not in ago(client.load("tva", hours=10)["datetime"])
 
 
+@pytest.mark.parametrize(
+    "now, todays_forecast, first",
+    [
+        ("2026-12-25 03:10", True, "2026-12-24 06:00"),  # 10:10 PM Eastern. Its day began at 05:00 UTC
+        ("2026-12-25 09:10", False, "2026-12-24 06:00"),  # 4:10 AM. The file with yesterday's final numbers isn't out
+        ("2026-12-25 13:10", True, "2026-12-25 06:00"),  # 8:10 AM. It is, because the forecast of the 25th is there
+        ("2026-12-25 16:10", False, "2026-12-24 06:00"),  # 11:10 AM, and the file is late
+        ("2026-07-15 04:30", True, "2026-07-14 06:00"),  # 12:30 AM in summer. In its own time it's 11:30 PM
+    ],
+)
+def test_the_midwests_first_readings_are_put_on_the_scale_of_the_final_ones(eia, clock_at, now, todays_forecast, first):
+    """On December 24, 2026, they were 2.6 to 3.6% higher than what stood there the next day."""
+    hours = pd.date_range(pd.Timestamp(now).normalize() - pd.Timedelta(days=5), now, freq="h")
+    final = pd.Series([live(80000, i) for i in range(len(hours))], index=hours, dtype=float)
+    shown = final * np.where(hours >= first, 1.022, 1)
+    row = lambda t, mw, kind: demand("MISO", 0, mw, kind) | {"period": f"{t:%Y-%m-%dT%H}"}
+    ends = pd.Timestamp(first) + pd.Timedelta(hours=23)  # the last forecast is for the day that has first readings
+    ends -= pd.Timedelta(days=0 if todays_forecast else 1)
+    rows = [row(t, mw, "D") for t, mw in shown.items()]
+    rows += [row(t, 81000 + i, "DF") for i, t in enumerate(pd.date_range(hours[0], ends, freq="h"))]
+    rows += [row(t, 500000 + mw, "D") | {"respondent": "US48"} for t, mw in shown.items()]
+    client = eia(rows)
+    clock_at(now)
+    begin = f"{hours[24]:%Y-%m-%dT%H}"
+    df = client.load("miso", start=begin).query("type == 'Demand'").set_index("datetime")["mw"].sort_index()
+    assert len(df) > 48 and (df / final.reindex(df.index) - 1).abs().max() < 1e-9
+    # A question that ends yesterday holds no forecast of today. It gets the same numbers, and no hour more
+    end = (pd.Timestamp(now) - pd.Timedelta(hours=5)).normalize() + pd.Timedelta(hours=5)
+    alone = client.load("miso", start=begin, end=f"{end:%Y-%m-%dT%H}").set_index("datetime")
+    assert alone.index.max() == end
+    alone = alone.query("type == 'Demand'")["mw"]
+    assert (alone / final.reindex(alone.index) - 1).abs().max() < 1e-9
+    client._california = lambda *_: pd.Series(dtype=float, index=pd.DatetimeIndex([]))
+    total = client.load("us48", start=begin).query("type == 'Demand'").set_index("datetime")["mw"]
+    assert (total - 500000 - final.reindex(total.index)).abs().max() < 1e-6  # the national total fits
+
+
 def test_a_straight_line_is_no_reading(eia):
     """EIA draws one across missing hours. On June 23, 2026 SPP's was 3,000 MW too high in the middle."""
     rows = run("SWPP", [1, *range(7, 60)], 33000)
@@ -198,10 +236,11 @@ def test_the_forecast_never_sees_a_number_that_is_no_reading(eia):
     rows += [demand("SWPP", 1, "45435"), demand("SWPP", 1, "45435", "DF"), *run("SWPP", range(2, 200), 37500)]
     # The newest hours of the national total don't hold every utility yet
     rows += [demand("US48", 1, "300000"), *run("US48", range(2, 200), 500000)]
-    history = eia(rows).demand_history(58)
+    history, operators = eia(rows).demand_history(58)
     least = min(live(0, h) for h in range(2, 200))
     assert history.min().to_dict() == {"pjm": 90000 + least, "spp": 37500 + least, "us48": 500000 + least}
     assert history.notna().sum().to_dict() == {"pjm": 198, "spp": 198, "us48": 198}
+    assert operators.columns.tolist() == ["spp"] and operators["spp"].notna().sum() == 1
 
 
 def test_a_region_that_is_days_behind_is_still_found(eia):
@@ -222,11 +261,11 @@ def test_demand_against_the_record_uses_each_regions_newest_hour(eia):
         demand("ERCO", 1, "45537.5"),
         demand("ERCO", 2, "50000"),
         demand("MISO", 1, None),
-        demand("MISO", 2, "110000"),
+        demand("MISO", 2, 110000 * 1.022),  # a first reading, see below
     ]
     s = eia(rows).grid_stress().set_index("iso")
     assert s.loc["ercot", "stress_pct"] == 50 and s.loc["ercot", "stress_level"] == "moderate"
-    assert s.loc["miso", "current_mw"] == 110000 and s.loc["miso", "stress_level"] == "critical"
+    assert s.loc["miso", "current_mw"] == pytest.approx(110000) and s.loc["miso", "stress_level"] == "critical"
     assert s.loc["miso", "datetime"] == pd.Timestamp("2026-12-25 00:00")
 
 
@@ -293,7 +332,7 @@ def test_california_has_its_own_demand_and_the_nation_is_corrected(eia):
     here = client.load("caiso", hours=3)
     assert here[here["type"] == "Demand"]["mw"].iloc[0] == 18900 and (here["type"] != "Demand").sum() == 1
     assert client.total_demand()["mw"] == live(500000, 2) - 10700
-    assert client.demand_history(58)["caiso"].max() < 20000
+    assert client.demand_history(58)[0]["caiso"].max() < 20000
     # Also for a question about the nation alone, and California doesn't slip into the answer
     alone = client.load("us48", start=hour(9), end=hour(4))
     assert set(alone["iso"]) == {"us48"} and alone["mw"].max() < 490000

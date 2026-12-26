@@ -91,9 +91,8 @@ _PLACES = {
 }
 
 # Large cities spread over each main region. The demand forecast uses their average, which made its error 15%
-# smaller than with one city per region. Chicago lies in the Midwest, but its grid belongs to PJM. The last two groups
-# are outside the main regions and only for the total of the Lower 48. Many homes there heat with electricity, and
-# leaving them out made the error of the total a sixth larger.
+# smaller than with one city per region. Chicago lies in the Midwest, but its grid belongs to PJM. The last three groups
+# are outside the main regions and only for the total of the Lower 48, a third of which is used there.
 # fmt: off
 _CITIES = {
     "caiso": (("Los Angeles", "CA", 34.05, -118.24), ("Riverside", "CA", 33.95, -117.40),
@@ -117,8 +116,16 @@ _CITIES = {
                   ("Memphis", "TN", 35.15, -90.05, _CENTRAL), ("Raleigh", "NC", 35.78, -78.64)),
     "florida": (("Miami", "FL", 25.76, -80.19), ("Orlando", "FL", 28.54, -81.38), ("Tampa", "FL", 27.95, -82.46),
                 ("Jacksonville", "FL", 30.33, -81.66)),
+    "west": (("Denver", "CO", 39.74, -104.99, _MOUNTAIN), ("Salt Lake City", "UT", 40.76, -111.89, _MOUNTAIN),
+             ("Phoenix", "AZ", 33.45, -112.07, "America/Phoenix"), ("Las Vegas", "NV", 36.17, -115.14, _PACIFIC)),
 }
 # fmt: on
+# The utilities in each of these last groups. They share its weather, and the forecast takes them together
+GROUPS = {
+    "southeast": ("soco", "tva", "duk"),
+    "florida": ("fpl", "fpc"),
+    "west": ("azps", "nevp", "pace", "psco", "nwmt"),
+}
 # The utilities of these cities run grid areas of their own, which EIA lists next to CAISO and Bonneville
 _APART = ("Los Angeles", "Portland", "Seattle", "Spokane")
 CITIES: dict[str, tuple[City, ...]] = {}

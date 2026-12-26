@@ -1,4 +1,4 @@
-"""The weather in 42 cities, and the warnings that matter to a grid."""
+"""The weather in 46 cities, and the warnings that matter to a grid."""
 
 from __future__ import annotations
 

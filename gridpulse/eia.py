@@ -1,11 +1,12 @@
 """EIA Open Data API v2 client: hourly demand, generation and exchange for every region, and state prices.
 
-Four habits of this source shape the code:
+Five habits of this source shape the code:
 - It never returns more than 5,000 rows at once, so long questions are read page by page.
 - It runs late, and by a different amount for each region and table. Demand is usually 1 to 3 hours old,
   generation by fuel about a day. So "the last 48 hours" means the last 48 hours a region has published.
 - Where a reading is missing, it fills in something else, and doesn't say so. See `_stand_ins` and `_filler`.
 - In California it counts what batteries take in as demand. See `EIAClient._corrected`.
+- In the Midwest today's numbers are on another scale than those of the days before. See `FIRST_COUNT`.
 """
 
 from __future__ import annotations
@@ -23,7 +24,7 @@ from ._cache import Cache
 from ._http import Source, SourceError, readable
 from ._time import to_local, utc_now
 from ._together import together
-from .regions import EVERYWHERE, LOWER_48, MAIN, REGIONS, BadQuestion, demand_level, region_key
+from .regions import EVERYWHERE, LOWER_48, REGIONS, BadQuestion, demand_level, region_key
 
 EIA_BASE = "https://api.eia.gov/v2"
 PAGE = 5000  # EIA's limit for one answer
@@ -36,6 +37,11 @@ IMPOSSIBLE = 1.3  # demand above 1.3 times the region's record is a bad reading,
 # it is. Compared over the year to December 2026, PJM's forecast is 3.4% off as published and 2.5% off one hour
 # later, and later was better in each of the 13 months. No other region that can be compared shows this.
 LABELLED_BY_START = ("pjm",)
+
+# Until the next morning, EIA shows the Midwest's demand as its operator counts it. Then come the final numbers, which
+# are lower: by 2.2% on average over the 39 days to December 24, 2026, and by 1.5 to 3.1% on each of them, compared with
+# the operator's daily reports. Without this, every day would look busier than the one before.
+FIRST_COUNT = {"miso": 1.022}
 
 # The fuels in EIA's numbers by state, and GridPulse's codes for them
 STATE_FUELS = {"COW": "COL", "NG": "NG", "NUC": "NUC", "HYC": "WAT", "WND": "WND", "SUN": "SUN", "GEO": "GEO"}
@@ -134,6 +140,11 @@ def _best_guess(mw: pd.DataFrame, forecast: pd.DataFrame) -> pd.DataFrame:
         share = share.ffill(limit=6).fillna(share.median()).fillna(usual).fillna(1)
         guess = guess.fillna(pattern * share)
     return guess
+
+
+def _midwests_midnight() -> pd.Timestamp:
+    """When the day began in the Midwest, whose operator keeps Eastern Standard Time all year."""
+    return (pd.Timestamp(utc_now()) - 5 * HOUR).normalize() + 5 * HOUR
 
 
 def _real_generation(df: pd.DataFrame) -> pd.DataFrame:
@@ -323,19 +334,26 @@ class EIAClient(Source):
 
     def _corrected(self, regions: list[str], since: str, until: str | None) -> pd.DataFrame:
         """
-        Demand and the operators' forecasts of it, without what isn't a reading, and with three things put right:
+        Demand and the operators' forecasts of it, without what isn't a reading, and with four things put right:
 
         - Demand in California comes from its own grid operator. EIA's includes what batteries take in there.
         - PJM's forecast moves to the hour it is for. See `LABELLED_BY_START`.
+        - The Midwest's newest readings are put on the scale of its final ones. See `FIRST_COUNT`.
         - The total of the Lower 48 fits the regions. EIA adds up all utilities, so what is wrong in one of them is
           wrong in the total too, and is taken out by the same amount. For what belongs there instead, see
           `_best_guess`. An hour in which a region has not even that is left out. So is the sum of the forecasts
           where one of them is missing.
         """
         nation = bool(self._california) and "us48" in regions
+        read = list(EVERYWHERE) if nation else regions
+        # One file each morning brings the Midwest's final numbers for yesterday and the operator's forecast for today.
+        # So the first hour of today shows whether yesterday is final. A question that ends before it looks there, too
+        midnight, asked = _midwests_midnight(), until
+        if until and midnight - 24 * HOUR < pd.Timestamp(until) <= midnight and FIRST_COUNT.keys() & set(read):
+            until = f"{midnight + HOUR:%Y-%m-%dT%H}"
         raw = self._hourly(
             "/electricity/rto/region-data/data/",
-            list(EVERYWHERE) if nation else regions,
+            read,
             "type",
             since,
             until,
@@ -357,6 +375,9 @@ class EIAClient(Source):
         forecast = _possible(planned)
         for key in forecast.columns.intersection(LABELLED_BY_START):
             forecast[key] = forecast[key].shift(1)
+        for key in mw.columns.intersection(FIRST_COUNT):
+            final = midnight if forecast.loc[forecast.index > midnight, key].notna().any() else midnight - 24 * HOUR
+            mw[key] = mw[key].where(mw.index <= final, mw[key] / FIRST_COUNT[key])
         if nation and "us48" in mw:
             parts = mw.columns.drop("us48")
             right = mw[parts].fillna(_best_guess(mw[parts], forecast[parts]))
@@ -374,7 +395,8 @@ class EIAClient(Source):
             .assign(type=kind)
             for kind, table in ((DEMAND, mw), (FORECAST, forecast))
         ]
-        return pd.concat(rows).dropna().reset_index()
+        found = pd.concat(rows).dropna().reset_index()
+        return found if asked == until else found[found["datetime"] <= pd.Timestamp(asked)]
 
     def _californias(self, since: str, until: str | None) -> pd.Series | None:
         """
@@ -410,15 +432,17 @@ class EIAClient(Source):
             if last is not None and last > now - 6 * HOUR and to_local(last, LOWER_48.tz).hour == 1:
                 forecast.loc[last, key] = np.nan
 
-    def demand_history(self, days: int) -> pd.DataFrame:
+    def demand_history(self, days: int) -> tuple[pd.DataFrame, pd.DataFrame]:
         """
-        Hourly demand in MW over the last `days` days, for the forecast: one row per hour, one column per
-        main region and one ("us48") for the Lower 48 states. Missing and impossible readings are empty.
+        Hourly demand in MW over the last `days` days, and the operators' own forecasts of it, for GridPulse's forecast.
+        Two tables with one row per hour, one column per region and one ("us48") for the Lower 48 states. Missing and
+        impossible readings are empty.
         """
 
         def fetch():
-            df = self._demand([*MAIN, "us48"], 24 * days, f"{utc_now() - dt.timedelta(days=days):%Y-%m-%dT%H}")
-            return df[df["type"] == DEMAND].pivot(index="datetime", columns="iso", values="mw")
+            df = self._demand(list(EVERYWHERE), 24 * days, f"{utc_now() - dt.timedelta(days=days):%Y-%m-%dT%H}")
+            wide = lambda kind: df[df["type"] == kind].pivot(index="datetime", columns="iso", values="mw")
+            return wide(DEMAND), wide(FORECAST)
 
         return _history_cache.get(days, fetch)
 

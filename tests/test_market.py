@@ -196,8 +196,8 @@ def test_every_city_gets_its_own_weather(market, web):
     assert set(df["datetime"]) == {T("2026-12-25 05:30")}
     assert (df.loc["Dallas", "sky"], df.loc["Dallas", "icon"]) == ("clear", "🌙")
     everywhere = market.weather(every_city=True).set_index("city")
-    assert len(everywhere) == 42 and everywhere["temp_f"].idxmin() == "Minneapolis"
-    assert everywhere.loc["Atlanta", "iso"] == "southeast" and everywhere.loc["Miami", "iso"] == "florida"
+    assert len(everywhere) == 46 and everywhere["temp_f"].idxmin() == "Minneapolis"
+    assert everywhere.loc["Atlanta", "iso"] == "southeast" and everywhere.loc["Denver", "iso"] == "west"
     chicago = everywhere.loc["Chicago", ["iso", "feels_like_f", "wind_mph", "sunlight_w_m2", "sky"]]
     assert chicago.tolist() == ["pjm", 6.5, 12.9, 0, "clear"]
 
@@ -209,7 +209,7 @@ def test_a_city_without_a_reading_is_left_out(market, web):
     del saved[names.index("Boston")]["current"]
     web.on("open-meteo.com", saved)
     assert market.weather()["iso"].tolist() == ["ercot", "miso", "pjm", "nyiso", "spp", "bpa"]
-    assert len(market.weather(every_city=True)) == 40
+    assert len(market.weather(every_city=True)) == 44
 
 
 # The codes as Open-Meteo explains them on open-meteo.com/en/docs
@@ -239,7 +239,7 @@ def test_tonight_and_tomorrow_are_on_each_citys_own_clock(market):
     assert ahead(market, "Chicago") == {"tonight": (0, 8), "tomorrow": (9, 20)}  # PJM keeps Boston's clock
     assert ahead(market, "Seattle") == {"tonight": (0, 10), "tomorrow": (11, 22)}
     df = market.weather_forecast()
-    assert df["city"].nunique() == 42 and df["gust_mph"].equals(df["high_f"])  # in this pretend world they are the same
+    assert df["city"].nunique() == 46 and df["gust_mph"].equals(df["high_f"])  # in this pretend world they are the same
 
 
 @pytest.mark.parametrize(
@@ -266,7 +266,7 @@ def test_an_old_forecast_begins_with_this_hour_too(market, web, clock_at, monkey
 
 def test_a_forecast_without_numbers_is_empty(market, web):
     nothing = {"time": ["2026-12-25T03:00"], "temperature_2m": [None], "wind_gusts_10m": [None]}
-    web.on("open-meteo.com", [{"hourly": nothing}] * 42)
+    web.on("open-meteo.com", [{"hourly": nothing}] * len(EVERY))
     assert market.weather_forecast().empty
 
 
@@ -341,7 +341,7 @@ def test_a_source_that_refuses_is_a_failure(market, web, name, answer):
     [*((name, PAGE) for name in QUESTIONS)]
     + [("henry_hub", {"response": {"data": [{"period": "2026-12-22", "price": "2.7"}]}})]
     + [("gas_storage", storage({area: weeks for area, weeks in STOCKS.items() if area != "R48"}))]
-    + [("weather_forecast", [{}] * 42), ("weather_forecast", [{"hourly": {"time": ["2026-12-25T03:00"]}}] * 42)],
+    + [("weather_forecast", [{}] * 46), ("weather_forecast", [{"hourly": {"time": ["2026-12-25T03:00"]}}] * 46)],
 )
 def test_an_answer_that_cannot_be_read_is_the_fault_of_the_source(market, web, name, answer):
     web.on("http", answer)

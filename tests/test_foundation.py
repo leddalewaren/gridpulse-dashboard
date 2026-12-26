@@ -15,7 +15,7 @@ from gridpulse._http import USER_AGENT, RetryClient, SourceError
 from gridpulse._time import age_text, clock, iso_z, to_utc, utc_now
 from gridpulse._together import INNER, SECONDS, optional, together
 from gridpulse.client import NeedsKey
-from gridpulse.regions import CITIES, EVERYWHERE, MAIN, MARKETS, REGIONS, BadQuestion, demand_level, region_key
+from gridpulse.regions import CITIES, EVERYWHERE, GROUPS, MAIN, MARKETS, REGIONS, BadQuestion, demand_level, region_key
 from gridpulse.states import STATE_NAMES
 
 # ── Requests ─────────────────────────────────────────────────────────────────
@@ -217,10 +217,9 @@ def test_the_table_of_regions_is_complete():
     assert len({r.eia for r in REGIONS.values()}) == 18
     assert all(r.record_mw > 1000 for r in REGIONS.values())
     cities = [city for group in CITIES.values() for city in group]
-    assert len(cities) == len({city.name for city in cities}) == 42 and set(CITIES) - set(MAIN) == {
-        "southeast",
-        "florida",
-    }
+    assert len(cities) == len({city.name for city in cities}) == 46 and set(CITIES) - set(MAIN) == set(GROUPS)
+    grouped = [key for keys in GROUPS.values() for key in keys]
+    assert len(grouped) == 10 and {*grouped, *MAIN} == set(REGIONS)
     assert all(25 < city.lat < 48 and -123 < city.lon < -71 and city.state in STATE_NAMES for city in cities)
     assert {city.name for city in cities if city.apart} == {"Los Angeles", "Portland", "Seattle", "Spokane"}
     assert all(REGIONS[key].place and REGIONS[key].states and REGIONS[key].city for key in MAIN)

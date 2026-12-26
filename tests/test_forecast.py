@@ -8,7 +8,7 @@ from gridpulse import demand_model, holidays
 from gridpulse._cache import Cache
 from gridpulse._http import SourceError
 from gridpulse.forecasting import ForecastEngine
-from gridpulse.regions import MAIN, REGIONS
+from gridpulse.regions import GROUPS, MAIN, REGIONS
 
 HOUR, DAY = pd.Timedelta(hours=1), pd.Timedelta(days=1)
 NOW = pd.Timestamp("2026-07-15 16:00")  # a Wednesday, 9 AM in Los Angeles
@@ -122,6 +122,114 @@ def test_too_little_to_go_on_is_said_and_not_guessed():
         predict(demand, temps[: NOW + 20 * HOUR], sun)
 
 
+# ── Together with the operator's forecast ────────────────────────────────────
+
+
+def operators_forecast(demand, off=0.0, gap=0.02):
+    """The operator is `off` tomorrow, and its forecast lies 2% above the demand all year. It ends at midnight."""
+    midnight = NOW.normalize() + 31 * HOUR  # in Los Angeles
+    times = demand.index
+    return (demand * (1 + gap) * np.where(times > NOW, 1 + off, 1))[:midnight]
+
+
+def test_the_operators_forecast_counts_two_thirds_until_midnight():
+    demand, temps, sun = world()
+    ours = predict(demand, temps, sun)
+    met = demand_model.meet_operator(ours, demand[:NOW], operators_forecast(demand, off=0.06), ZONE)
+    apart = (met / ours - 1) * 100
+    assert demand_model.OPERATOR == 2 / 3
+    assert 3.5 < apart.iloc[:15].min() and apart.iloc[:15].max() < 4.6  # two thirds of 6, and the steady 2% are gone
+    assert 3 < apart.iloc[15] < 4.2 and 0.9 < apart.iloc[27] < 1.6 and apart.iloc[47] < 0.4  # it fades out
+
+
+def test_the_operators_newest_miss_is_carried_on_and_fades():
+    demand, temps, sun = world()
+    higher = demand.copy()
+    higher[NOW] *= 1.04  # an hour that neither of the two expected
+    ours = predict(higher, temps, sun)
+    met = demand_model.meet_operator(ours, higher[:NOW], operators_forecast(demand), ZONE)
+    lift = (met / demand.reindex(met.index) - 1) * 100
+    assert 3 < lift.iloc[0] < 4.5 and lift.iloc[0] > lift.iloc[5] > lift.iloc[14]
+
+
+def test_without_a_usable_operators_forecast_nothing_changes():
+    demand, temps, sun = world()
+    ours, theirs = predict(demand, temps, sun), operators_forecast(demand, off=0.06)
+    for useless in (theirs[:NOW], theirs[NOW - 5 * DAY :], theirs * np.nan):  # over, new, empty
+        pd.testing.assert_series_equal(demand_model.meet_operator(ours, demand[:NOW], useless, ZONE), ours)
+    holes = theirs.copy()
+    holes[NOW + 4 * HOUR : NOW + 6 * HOUR] = np.nan
+    apart = demand_model.meet_operator(ours, demand[:NOW], holes, ZONE) / ours - 1
+    assert apart.iloc[:15].min() > 0.02  # no dent where some hours are missing
+
+
+# ── The whole country ────────────────────────────────────────────────────────
+
+
+def country():
+    """All 18 regions with a world of their own each, small utilities, and the total."""
+    demand, temps, sun = world()
+    size = {key: 0.5 + i / 10 for i, key in enumerate(REGIONS)}
+    warmer = {key: i for i, key in enumerate((*MAIN, *GROUPS))}
+    place = {key: name for name, keys in GROUPS.items() for key in keys}
+    by_place = {key: world_at(temps["caiso"], extra) for key, extra in warmer.items()}
+    table = pd.DataFrame({key: size[key] * by_place[place.get(key, key)] for key in REGIONS})
+    table["us48"] = table.sum(axis=1) + 1.5 * by_place["southeast"]
+    weather = pd.DataFrame({key: temps["caiso"] + extra for key, extra in warmer.items()})
+    return table, weather, pd.DataFrame({key: sun["caiso"] for key in warmer})
+
+
+def world_at(temps, extra):
+    demand, before, _ = world()
+    return (
+        demand
+        * (1 + 0.012 * np.clip(temps + extra - 65, 0, None))
+        / (1 + 0.012 * np.clip(before["caiso"] - 65, 0, None))
+    )
+
+
+def everywhere(known, weather, sun):
+    return demand_model.everywhere(known, known.iloc[:, :0], weather, sun, NOW + 2 * DAY)
+
+
+def test_the_country_is_the_sum_of_its_parts():
+    demand, weather, sun = country()
+    known = demand[:NOW].copy()
+    known.loc[NOW - HOUR :, "us48"] = np.nan  # the total comes last
+    found = everywhere(known, weather, sun)
+    assert set(found) == {*MAIN, "us48"} and found["us48"].index[0] == NOW - HOUR
+    assert off_by(found["us48"], demand["us48"]).max() < 2
+    # The regions have a reading for the first two hours, so the total is nearly sure there
+    assert off_by(found["us48"], demand["us48"]).iloc[:2].max() < 0.3
+
+
+def test_a_heat_wave_in_one_region_reaches_the_total():
+    demand, weather, sun = country()
+    before = everywhere(demand[:NOW], weather, sun)
+    weather.loc[NOW + HOUR :, "florida"] += 15
+    weather.loc[NOW + HOUR :, "ercot"] += 15
+    after = everywhere(demand[:NOW], weather, sun)
+    more = {key: (after[key] - before[key]).sum() for key in before}
+    assert more["ercot"] > 0 and more["us48"] > 1.2 * more["ercot"] and more["pjm"] == 0
+
+
+@pytest.mark.parametrize("silent", ["nwmt", "spp", "tva"])
+def test_a_region_that_fell_silent_is_neither_lost_nor_counted_twice(silent):
+    """In March 2026 the Great Plains had no real reading for eleven days, and the total had an estimate for them."""
+    demand, weather, sun = country()
+    known = demand[:NOW].copy()
+    known.loc[NOW - 11 * DAY :, silent] = np.nan
+    assert off_by(everywhere(known, weather, sun)["us48"], demand["us48"]).max() < 2
+
+
+def test_what_cannot_be_known_is_left_out():
+    demand, weather, sun = country()
+    assert "ercot" not in everywhere(demand[:NOW], weather.drop(columns="ercot"), sun)
+    known = demand[:NOW].copy()
+    known.loc[: NOW - 5 * DAY, "us48"] = np.nan
+    assert set(everywhere(known, weather, sun)) == set(MAIN)
+
+
 # ── What the backtest found ──────────────────────────────────────────────────
 
 
@@ -169,16 +277,15 @@ class Sources:
     """EIA and the weather service in one. Texas has no weather, and New York has hardly any demand."""
 
     def __init__(self):
-        demand, temps, sun = world()
-        cities = [key for key in MAIN if key != "ercot"]
-        self.demand = pd.DataFrame({key: demand for key in (*MAIN, "us48")})[: NOW - HOUR]
+        demand, *self.weather = country()
+        self.weather = [table.drop(columns="ercot") for table in self.weather]
+        self.demand = demand[: NOW - HOUR].copy()
         self.demand.loc[: NOW - 5 * DAY, "nyiso"] = np.nan
-        self.weather = tuple(pd.DataFrame({key: table["caiso"] for key in cities}) for table in (temps, sun))
         self.asked = 0
 
     def demand_history(self, days):
         self.asked += 1
-        return self.demand
+        return self.demand, self.demand.iloc[:, :0]
 
     def model_weather(self, days):
         return self.weather
@@ -200,8 +307,7 @@ def test_the_nation_uses_the_weather_outside_the_main_regions_too(engine):
     before, sources = engine()
     first = {key: before.demand_forecast(iso=key)["gw"].sum() for key in ("us48", "caiso")}
     temps, sun = sources.weather
-    cold = (temps["caiso"] - 25).where(temps.index > NOW, temps["caiso"])
-    sources.weather = temps.assign(florida=cold), sun.assign(florida=sun["caiso"])
+    sources.weather = temps.assign(florida=(temps["florida"] - 25).where(temps.index > NOW, temps["florida"])), sun
     Cache.clear_all()
     after = {key: before.demand_forecast(iso=key)["gw"].sum() for key in first}
     assert after["caiso"] == first["caiso"] and after["us48"] != first["us48"]
