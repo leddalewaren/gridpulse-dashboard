@@ -342,7 +342,7 @@ class Facts:
     def hold(self, figure: Figure) -> bool:
         """True if a returned number is this figure, allowing for rounding and a dropped minus sign."""
         here = [found for city, found in self.cities.items() if re.search(rf"\b{re.escape(city)}\b", figure.sentence)]
-        if figure.kind == "temperature" and here:  # with 42 cities, some other one has almost any temperature
+        if figure.kind == "temperature" and here:  # with 46 cities, some other one has almost any temperature
             candidates, scales = set().union(*here), (1,)
         elif figure.kind == "any":
             candidates = [value for values in self.values.values() for value in values]

@@ -170,8 +170,8 @@ class MarketClient:
 
     def weather(self, every_city: bool = False) -> pd.DataFrame:
         """
-        The weather now in the first city of each main region, or in all 42 cities. A city without a reading is
-        left out. `iso` is "southeast" or "florida" for the cities outside the main regions.
+        The weather now in the first city of each main region, or in all 46 cities. A city without a reading is
+        left out. `iso` is "southeast", "florida" or "west" for the cities outside the main regions.
 
         Columns: iso, city, datetime, temp_f, feels_like_f, wind_mph, sunlight_w_m2, sky, icon
         """
@@ -216,7 +216,7 @@ class MarketClient:
 
     def weather_forecast(self) -> pd.DataFrame:
         """
-        What is coming in all 42 cities, one row for each city and part of the day on its own clock: "today" from this
+        What is coming in all 46 cities, one row for each city and part of the day on its own clock: "today" from this
         hour to 6 PM, "tonight" from 6 PM to 6 AM, "tomorrow" from 6 AM to 6 PM. A part that is over has no row.
 
         Columns: city, part, low_f, high_f, gust_mph (the strongest gust, because gusts bring down lines)
@@ -241,7 +241,7 @@ class MarketClient:
         """
         Temperature and sunlight for the demand model: `days` days back and three days ahead.
         Two tables with one row per hour and one column per main region, which is the average of its cities, and
-        one each for the Southeast and Florida.
+        one each for the Southeast, Florida and the West.
         """
         names = {"temperature_2m": "temp_f", "shortwave_radiation": "sun"}
         fetch = lambda: self._hourly(EVERY, names, past_days=min(days, 92), forecast_days=4)

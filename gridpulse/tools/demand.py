@@ -60,10 +60,11 @@ DEFINITIONS = [
     {
         "name": "get_ai_forecast",
         "description": (
-            "GridPulse's own demand forecast for the next 36 hours, in GW, with the expected peak and low, a likely "
+            "GridPulse's demand forecast for the next 36 hours, in GW, with the expected peak and low, a likely "
             "range and its measured error, for judging how far to trust it. Without a region: the total of the Lower "
             "48 states hour by hour, and the peak of each of the eight main regions. With a region: that region hour "
-            "by hour. It is made from recent demand, the calendar and the weather forecast."
+            "by hour. It is made from recent demand, the calendar and the weather forecast, and until midnight from "
+            "the grid operators' own forecasts, too."
         ),
         "input_schema": {
             "type": "object",
@@ -80,6 +81,10 @@ _SOURCE = {
     "caiso": "Source: California ISO, hourly averages of its 5-minute demand, without the charging of batteries.",
     "us48": "Source: EIA, hourly, without the charging of California's batteries, which EIA counts as demand.",
     "all": "Source: EIA, hourly, and California ISO for California.",
+    "miso": "Source: EIA, hourly. EIA shows today's demand here as the operator counts it, and replaces it the next "
+    "morning with numbers about 2.2% lower. GridPulse lowers today's by that much already, so days can be compared.",
+    "soco": "Source: EIA, hourly. About a week later, EIA's copies of this utility's forecasts are replaced by numbers "
+    "that nearly equal the demand. So on older days its forecast looks better than it was.",
 }
 _RECORD = "the highest hour at EIA since July 2015. The operator's own all-time peak can be higher or older"
 

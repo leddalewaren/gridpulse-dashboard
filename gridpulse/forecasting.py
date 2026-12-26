@@ -32,22 +32,16 @@ class ForecastEngine:
 
     def _compute(self) -> pd.DataFrame:
         now = utc_now()
-        demand = self._eia.demand_history(demand_model.DAYS + 2)
+        demand, operators = self._eia.demand_history(demand_model.DAYS + 2)
         temps, sun = self._market.model_weather(demand_model.DAYS + 4)
         until = pd.Timestamp(now).floor("h") + pd.Timedelta(hours=demand_model.MOST_HOURS)
         tables = []
-        for key in demand.columns:
-            region = EVERYWHERE[key]
-            cities = list(temps) if key == "us48" else [key] if key in temps else []
-            try:
-                mw = demand_model.forecast(demand[key], temps[cities], sun[cities], region.tz, until)
-            except ValueError:  # a region with too little data is left out
-                continue
+        for key, mw in demand_model.everywhere(demand, operators, temps, sun, until).items():
             df = pd.DataFrame({"datetime": mw.index, "iso": key, "mw": mw.to_numpy()})
             ahead = (df["datetime"] - now) / pd.Timedelta(hours=1)
             share = ahead.map(lambda hours, key=key: demand_model.likely_range(key, hours))
             df["low_mw"], df["high_mw"] = df["mw"] * (1 - share), df["mw"] * (1 + share)
-            df["percent_of_record"] = (df["mw"] / region.record_mw * 100).round(1)
+            df["percent_of_record"] = (df["mw"] / EVERYWHERE[key].record_mw * 100).round(1)
             tables.append(df)
         if not tables:
             raise SourceError("The demand forecast", "has too little recent data to work with")

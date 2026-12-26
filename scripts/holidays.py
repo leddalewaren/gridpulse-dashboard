@@ -30,7 +30,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from gridpulse import demand_model, holidays
 from gridpulse._http import RetryClient
 from gridpulse.eia import EIAClient
-from gridpulse.regions import CITIES, EVERYWHERE, MAIN
+from gridpulse.regions import CITIES, MAIN, REGIONS
 
 FIRST = pd.Timestamp("2018-07-01")  # EIA's hourly numbers have few gaps from here on
 HOUR, DAY = pd.Timedelta(hours=1), pd.Timedelta(days=1)
@@ -40,9 +40,9 @@ data = {}  # demand, temps and sun, in every worker
 
 
 def read_demand(last: pd.Timestamp) -> pd.DataFrame:
-    """Demand by hour, one column for each main region and one for the Lower 48."""
+    """Demand by hour, one column for each region."""
     client = EIAClient(os.environ["EIA_API_KEY"])
-    halves = [(key, start) for key in (*LEARN_FROM, "us48") for start in pd.date_range(FIRST, last, freq="6MS")]
+    halves = [(key, start) for key in LEARN_FROM for start in pd.date_range(FIRST, last, freq="6MS")]
     ask = lambda half: client.load(
         half[0], start=f"{half[1]:%Y-%m-%dT%H}", end=f"{half[1] + pd.DateOffset(months=6) - HOUR:%Y-%m-%dT%H}"
     )
@@ -54,7 +54,7 @@ def read_demand(last: pd.Timestamp) -> pd.DataFrame:
 def read_weather(last: pd.Timestamp) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Temperature and sunlight as they really were, in the first city of each region.
 
-    All 42 cities over eight years would be more than Open-Meteo gives away in an hour.
+    All their cities over eight years would be more than Open-Meteo gives away in an hour.
     """
     client = RetryClient(120, source="Open-Meteo")
 
@@ -72,7 +72,7 @@ def read_weather(last: pd.Timestamp) -> tuple[pd.DataFrame, pd.DataFrame]:
         return pd.DataFrame(answer).assign(time=lambda df: pd.to_datetime(df["time"])).set_index("time")
 
     with ThreadPoolExecutor(3) as pool:
-        cities = dict(zip(CITIES, pool.map(ask, CITIES), strict=True))
+        cities = dict(zip(LEARN_FROM, pool.map(ask, LEARN_FROM), strict=True))
     values = ("temperature_2m", "shortwave_radiation")
     return tuple(pd.DataFrame({key: table[value] for key, table in cities.items()}) for value in values)
 
@@ -84,10 +84,10 @@ def share(*tables) -> None:
 def miss(job) -> np.ndarray | None:
     """How far real demand was from the forecast at each hour of one day, as a logarithm."""
     key, day, curves = job
-    tz, cities = EVERYWHERE[key].tz, list(CITIES) if key == "us48" else [key]
+    tz = REGIONS[key].tz
     begin = day.tz_localize(tz).tz_convert("UTC").tz_localize(None)
     known = data["demand"][key][begin - 60 * DAY : begin - 2 * HOUR]
-    weather = [data[name].loc[begin - 64 * DAY : begin + 2 * DAY, cities] for name in ("temps", "sun")]
+    weather = [data[name].loc[begin - 64 * DAY : begin + 2 * DAY, [key]] for name in ("temps", "sun")]
     try:
         found = demand_model.forecast(known, *weather, tz, begin + DAY, curves)
     except ValueError:  # too many gaps in that year
@@ -132,7 +132,7 @@ def main() -> None:
             unseen = [(name, day) for name, day in days if day.year == year]
             curves = learn(pool, [(name, day) for name, day in days if day.year != year])
             for way, using in (("without", {}), ("with", curves)):
-                jobs = [(key, day, using) for _, day in unseen for key in (*LEARN_FROM, "us48")]
+                jobs = [(key, day, using) for _, day in unseen for key in LEARN_FROM]
                 for (key, day, _), found in zip(jobs, pool.map(miss, jobs, chunksize=8), strict=True):
                     if found is not None:
                         name = next(name for name, special in unseen if special == day)
@@ -142,8 +142,8 @@ def main() -> None:
     result = pd.DataFrame(rows, columns=["day", "iso", "way", "error", "evening"])
     print("Error in percent on years the curves had not seen, and the evening's miss with its sign:")
     print(result.groupby(["day", "way"], sort=False)[["error", "evening"]].mean().unstack().round(1).to_string())
-    total = result[result["iso"] == "us48"].groupby("way")["error"].mean().round(1)
-    print(f"Lower 48, all ten days: {total['with']}% with the curves, {total['without']}% without")
+    total = result.groupby("way")["error"].mean().round(1)
+    print(f"All ten days and seven regions: {total['with']}% with the curves, {total['without']}% without")
     text = ",\n".join(f' "{name}": {json.dumps(curve)}' for name, curve in curves.items())
     holidays.STORED.write_text("{\n" + text + "\n}\n")
     measured = {**demand_model.backtest(), "special_days": {way: float(total[way]) for way in ("with", "without")}}
