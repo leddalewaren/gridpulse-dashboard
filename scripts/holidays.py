@@ -30,6 +30,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from gridpulse import demand_model, holidays
 from gridpulse._http import RetryClient
 from gridpulse.eia import EIAClient
+from gridpulse.market import MODEL_VALUES, ROOF
 from gridpulse.regions import CITIES, MAIN, REGIONS
 
 FIRST = pd.Timestamp("2018-07-01")  # EIA's hourly numbers have few gaps from here on
@@ -64,17 +65,17 @@ def read_weather(last: pd.Timestamp) -> tuple[pd.DataFrame, pd.DataFrame]:
             "longitude": CITIES[key][0].lon,
             "start_date": f"{FIRST:%Y-%m-%d}",
             "end_date": f"{last:%Y-%m-%d}",
-            "hourly": "temperature_2m,shortwave_radiation",
+            "hourly": ",".join(MODEL_VALUES.values()),
             "temperature_unit": "fahrenheit",
             "timezone": "GMT",
+            **ROOF,
         }
         answer = client.get("https://archive-api.open-meteo.com/v1/archive", params=question).json()["hourly"]
         return pd.DataFrame(answer).assign(time=lambda df: pd.to_datetime(df["time"])).set_index("time")
 
     with ThreadPoolExecutor(3) as pool:
         cities = dict(zip(LEARN_FROM, pool.map(ask, LEARN_FROM), strict=True))
-    values = ("temperature_2m", "shortwave_radiation")
-    return tuple(pd.DataFrame({key: table[value] for key, table in cities.items()}) for value in values)
+    return tuple(pd.DataFrame({key: table[value] for key, table in cities.items()}) for value in MODEL_VALUES.values())
 
 
 def share(*tables) -> None:

@@ -80,7 +80,8 @@ About GridPulse, if someone asks
 rebuilt with Claude Code in December 2026. As published, you run on Claude, a model made by Anthropic.
 - Demand comes from the U.S. Energy Information Administration (EIA), and California's from its grid operator. What is \
 generating and what power costs come from the grid operators' own feeds, and from EIA where there is none. Weather \
-comes from Open-Meteo, and warnings from the National Weather Service.
+comes from Open-Meteo, for the demand forecast from the AI model of the European weather centre (ECMWF), and warnings \
+from the National Weather Service.
 - When a source fails, GridPulse tries again, then keeps showing its last numbers for a few hours with their age, and \
 after that says what is missing.
 - Its demand forecast was tested on a year of past days. get_ai_forecast has the measured error for every region.

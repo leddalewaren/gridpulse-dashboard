@@ -2,15 +2,16 @@
 
 It is a regression, refitted every time from the newest data:
 
-1. Take the last 56 days of demand, and the weather over the same days: the average of two to six large cities
-   in the area.
+1. Take the last 56 days of demand, and the weather over the same days: the average of three to eight places in the
+   area.
 2. Explain demand by three things: the hour of the day, the kind of day (workday, Saturday, or Sunday and
    holiday), and the weather. Weather means how cold or hot it is now, was in the last 12 hours and in the
    last two days, because buildings cool down and heat up slowly. Each quarter of the day has an effect of its own
-   for the cold and the heat of the hour. It also means sunlight, because solar panels on roofs lower what the grid
-   has to deliver. Recent days count more than old ones. Ten days a year, such as Thanksgiving, also follow a curve
-   learned from past years (see holidays.py).
-3. Put the weather forecast into that formula to get the coming hours.
+   for the cold and the heat of the hour. It also means sunlight. Recent days count more than old ones. Ten days a
+   year, such as Thanksgiving, also follow a curve learned from past years (see holidays.py).
+   Solar panels on roofs hide demand from the grid, and by megawatts, not by a percentage. So what they may have made
+   is added to the demand first. How much that is in full sun is what fits the 56 days best.
+3. Put the weather forecast into that formula to get the coming hours, and take off what the panels will make.
 4. Correct it by how far the formula has just been off. The miss of the last hour counts fully at first and
    fades out over the next hours. What stays is part of yesterday's miss, half of it at the same hour and half on
    average.
@@ -46,6 +47,8 @@ MOST_HOURS = 48
 COMFORT = ((60, 65), (45, 78))
 AVERAGES = (1, 12, 48)  # temperature now, and its average over the last 12 and 48 hours
 SHRINK = 0.1  # keeps the regression from reading too much into a few odd hours
+# What the panels on roofs may deliver in full sun, as a share of the average demand
+ROOFS = (0, 0.05, 0.1, 0.15, 0.2, 0.3, 0.4, 0.5, 0.6, 0.8)
 FADE = 8  # hours in which the newest miss fades to a third
 OPERATOR = 2 / 3  # how much the operator's forecast counts beside GridPulse's own, while there is one
 # About a week later, EIA's copies of Southern Company's forecasts are replaced by numbers that nearly equal the demand.
@@ -128,17 +131,27 @@ def forecast(
 
     # Weighted ridge regression on the logarithm of demand, so effects are percentages. What special days are
     # known to do is taken out first and put back at the end, or a Thanksgiving would bend every Sunday after it
-    target = np.log(demand.to_numpy(float)) - holidays.effect(_local(demand.index, tz), curves)
-    middle = target.mean()
+    mw, special = demand.to_numpy(float), holidays.effect(_local(demand.index, tz), curves)
     age_days = np.asarray((last - demand.index) / pd.Timedelta(days=1))
-    weight = np.sqrt(0.5 ** (age_days / HALF_LIFE))[:, None]
-    size = past.shape[1]
-    left = np.vstack([past * weight, np.sqrt(SHRINK) * np.eye(size)])
-    right = np.concatenate([(target - middle) * weight[:, 0], np.zeros(size)])
-    effect = np.linalg.lstsq(left, right, rcond=None)[0]
+    weight = np.sqrt(0.5 ** (age_days / HALF_LIFE))
+    weighted = past * weight[:, None]
+    solve = np.linalg.solve(weighted.T @ weighted + SHRINK * np.eye(past.shape[1]), weighted.T)
+
+    # Panels on roofs take megawatts off the demand, and not a percentage. What they may have made is added before the
+    # regression and taken off after it. Which amount fits best is tried out on the same weeks
+    shine, coming = (sun.reindex(times).mean(axis=1).to_numpy() / 1000 for times in (demand.index, ahead))
+    best = np.inf
+    for share in ROOFS:
+        panels = share * mw.mean()
+        target = np.log(mw + panels * shine) - special
+        level = target.mean()
+        effects = solve @ ((target - level) * weight)
+        without = np.exp(level + past @ effects + special) - panels * shine
+        if without.min() > 0 and (miss := ((np.log(mw / without) * weight) ** 2).sum()) < best:
+            best, roofs, middle, effect, formula = miss, panels, level, effects, without
 
     # Step 4: what the formula has just missed
-    missed = pd.Series(target - middle - (past * effect).sum(axis=1), index=demand.index)
+    missed = pd.Series(np.log(mw / formula), index=demand.index)
     recent = missed.reindex(pd.date_range(last - pd.Timedelta(hours=23), last, freq="h"))
     recent = recent.fillna(missed.iloc[-24:].mean()).to_numpy()
     # The miss at each hour of the day, averaged with the two hours on either side. The day is treated as a
@@ -147,8 +160,8 @@ def forecast(
     steps = np.arange(len(ahead))
     lasting = 0.4 * by_hour[steps % 24] + 0.4 * recent.mean()
     correction = lasting + (missed.iloc[-1] - lasting[0]) * np.exp(-steps / FADE)
-    expected = middle + (future * effect).sum(axis=1) + correction + holidays.effect(_local(ahead, tz), curves)
-    return pd.Series(np.exp(expected), index=ahead, name="mw")
+    expected = np.exp(middle + future @ effect + holidays.effect(_local(ahead, tz), curves)) - roofs * coming
+    return pd.Series(np.maximum(expected, mw.min() / 2) * np.exp(correction), index=ahead, name="mw")
 
 
 def without_usual_gap(
@@ -161,7 +174,7 @@ def without_usual_gap(
 
     None if there is no forecast for these hours, or not enough to know the gap.
     """
-    now = demand.last_valid_index()
+    now, operator = demand.last_valid_index(), operator.where(operator > 0)
     share = (demand / operator)[now - pd.Timedelta(days=28) : now]
     share = np.log(share[share > 0])
     if len(share) < 24 * 12 or operator.reindex(hours).notna().sum() == 0:
@@ -309,7 +322,7 @@ def typical_error(region: str = "us48") -> str:
     if not row:
         return "The error of this forecast has not been measured."
     text = (
-        f"In a backtest on {result['moments']} moments from {result['from']} to {result['to']}, the forecast was off "
+        f"In a backtest on {row['moments']} moments from {result['from']} to {result['to']}, the forecast was off "
         f"by {row['error_day_1']}% on average for the first 24 hours and {row['error_day_2']}% for hours 25 to 48. "
         f"Assuming the same as the day before would have been off by {row['yesterday_day_1']}% and "
         f"{row['yesterday_day_2']}%."

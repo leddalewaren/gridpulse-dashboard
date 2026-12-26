@@ -868,7 +868,9 @@ const loadTotal = () =>
         `Peak near ${number(top.gw)} GW, in the hour to ${dayAndClock(top.datetime, EASTERN)}`;
     }
     $("total-legend").replaceChildren(legend(drawn.items));
-    $("total-note").textContent = [data.usual_error, data.forecast_problem].filter(Boolean).join(" ");
+    $("total-note").textContent = [data.usual_error, data.operator_note, data.forecast_problem]
+      .filter(Boolean)
+      .join(" ");
     lineChart(box, { series: drawn.series, tz: EASTERN, unit: "GW", now: Date.now(), height: 270, digits: 0 });
     tables.total = drawn;
     showTable("total");

@@ -584,6 +584,18 @@ def test_a_sum_without_one_of_the_forecasts_is_no_national_forecast(eia):
     assert 4 not in hours and {2, 3, 5, 6} <= hours
 
 
+@pytest.mark.parametrize("missing, first", [(0, 60), (40000, 60), (100000, 28)])
+def test_nor_is_a_sum_without_many_small_utilities(eia, missing, first):
+    """For three weeks in early 2026 about 13 GW were missing, and nothing said so. It is noticed within half a day."""
+    rows = run("US48", range(1, 61), 500000) + run("PJM", range(1, 61), 90000) + run("PJM", range(-20, 61), 91000, "DF")
+    rows += [demand("US48", h, 500000 - missing * (h <= 40), "DF") for h in range(-20, 61)]
+    client = eia(rows)
+    client._california = its_own
+    hours = set(ago(client.load("us48", hours=60).query("type != 'Demand'")["datetime"]))
+    gone = set(range(-20, 61)) - hours - {60}  # the oldest hour has no reading of the day before beside it
+    assert gone == (set() if first == 60 else set(range(-20, first + 1)))
+
+
 def test_the_national_forecast_ends_at_midnight_in_the_east(eia):
     # After that only the western utilities are in EIA's sum, and it would look like a collapse
     rows = run("US48", range(1, 9), 500000)

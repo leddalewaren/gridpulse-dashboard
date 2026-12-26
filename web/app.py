@@ -256,17 +256,21 @@ def create_app(
         if actual.empty:
             raise SourceError(f"Demand data for {region.label}", "is missing, because its source sent nothing")
         operator = load[(load["type"] != "Demand") & (load["datetime"] >= actual["datetime"].min())]
-        gap = demand_model.operator_gap(key)
+        gap, note = demand_model.operator_gap(key), demand_model.gap_in_words(key) or None
+        if gap:
+            note = (
+                "The operator's own forecast is left out. At EIA it doesn't measure the same thing as the demand here, "
+                f"and the two are {gap:.0f}% apart on average."
+            )
+        elif key == "us48" and (operator.empty or operator["datetime"].max() < actual["datetime"].max()):
+            note = "EIA doesn't have all operators' forecasts for the newest hours, so their sum is left out there."
         return send(
             {
                 "iso": key,
                 "record_mw": region.record_mw,
                 "actual": actual[["datetime", "mw"]],
                 "operator": [] if gap else operator[["datetime", "mw"]],
-                "operator_note": f"The operator's own forecast is left out. At EIA it doesn't measure the same thing "
-                f"as the demand here, and the two are {gap:.0f}% apart on average."
-                if gap
-                else demand_model.gap_in_words(key) or None,
+                "operator_note": note,
                 "forecast": found.get("forecast") if found.get("forecast") is not None else [],
                 "forecast_problem": problems.get("forecast"),
                 "usual_error": demand_model.typical_error(key) if key in (*MAIN, "us48") else None,

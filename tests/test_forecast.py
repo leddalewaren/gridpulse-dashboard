@@ -88,6 +88,41 @@ def test_a_heat_wave_in_the_weather_forecast_raises_demand():
     assert (predict(demand, hotter, sun) > predict(demand, temps, sun)).all()
 
 
+def with_clouds(sun):
+    return sun.mul(0.3 + 0.7 * np.abs(np.sin(np.arange(len(sun)) // 24 * 1.7)), axis=0)
+
+
+def test_panels_on_roofs_take_megawatts_off_and_not_a_percentage(monkeypatch):
+    """In New England they hide the most when little power is used: at noon on a mild and sunny Sunday."""
+    demand, temps, sun = world()
+    sun = with_clouds(sun)
+    left = demand - 7 * sun["caiso"]  # up to 6,300 of about 20,000 MW
+    with_panels = off_by(predict(left, temps, sun), left)
+    monkeypatch.setattr(demand_model, "ROOFS", (0,))
+    without = off_by(predict(left, temps, sun), left)
+    assert with_panels.mean() < 0.75 * without.mean() and with_panels.max() < 0.75 * without.max()
+
+
+def test_where_there_are_no_panels_none_are_made_up():
+    demand, temps, sun = world()
+    sun = with_clouds(sun)
+    ours = predict(demand, temps, sun)
+    assert off_by(ours, demand).max() < 2
+    # Twice the sun tomorrow must not change what is left for the grid
+    brighter = sun.copy()
+    brighter[NOW + HOUR :] *= 2
+    assert (predict(demand, temps, brighter) / ours - 1).abs().max() < 0.02
+
+
+def test_a_sun_that_never_shone_like_this_takes_no_demand_below_zero(monkeypatch):
+    demand, temps, sun = world()
+    sun = with_clouds(sun)
+    left = demand - 16 * sun["caiso"]  # at noon on a clear day the panels make nearly everything
+    sun[NOW + HOUR :] *= 3
+    ours = predict(left.clip(lower=500), temps, sun)
+    assert ours.min() > 100 and np.isfinite(ours).all()
+
+
 def test_nothing_after_now_can_leak_in():
     demand, temps, sun = world()
     changed = demand.copy()
@@ -157,6 +192,10 @@ def test_without_a_usable_operators_forecast_nothing_changes():
     ours, theirs = predict(demand, temps, sun), operators_forecast(demand, off=0.06)
     for useless in (theirs[:NOW], theirs[NOW - 5 * DAY :], theirs * np.nan):  # over, new, empty
         pd.testing.assert_series_equal(demand_model.meet_operator(ours, demand[:NOW], useless, ZONE), ours)
+    nothing = theirs.copy()
+    nothing[NOW - HOUR : NOW] = 0  # a reading that failed, and not a forecast of no demand
+    met = demand_model.meet_operator(ours, demand[:NOW], nothing, ZONE)
+    assert np.isfinite(met).all() and off_by(met, ours).max() < 8
     holes = theirs.copy()
     holes[NOW + 4 * HOUR : NOW + 6 * HOUR] = np.nan
     apart = demand_model.meet_operator(ours, demand[:NOW], holes, ZONE) / ours - 1
@@ -257,9 +296,8 @@ def test_a_steady_gap_is_not_a_bad_forecast():
     assert demand_model.gap_in_words("ercot") == demand_model.gap_in_words("spp") == ""  # Texas has none, SPP 10%
     for key in ("miso", "us48"):
         row = demand_model.backtest()["regions"][key]
-        assert row["operators_day_1"] < row["operators_as_listed_day_1"] and "better on the first day" in (
-            demand_model.typical_error(key)
-        )
+        assert row["operators_day_1"] < row["operators_as_listed_day_1"]
+        assert f"on the first day, off by {row['operators_day_1']}% against" in demand_model.typical_error(key)
     assert "operator" not in demand_model.typical_error("spp")
 
 

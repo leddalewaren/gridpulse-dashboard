@@ -39,6 +39,8 @@ def main() -> int:
         "EIA: planned plants": gp.projects.planned,
         "Open-Meteo: weather now": gp.market.weather,
         "Open-Meteo: forecast": gp.market.weather_forecast,
+        # Without this one the demand forecast goes on with another weather model, so nobody would notice on the page
+        "Open-Meteo: AI model": partial(gp.market.ai_weather, 60),
         "Weather Service: warnings": gp.alerts_by_state,
         "NOAA: degree days": gp.sites.degree_days,
     }

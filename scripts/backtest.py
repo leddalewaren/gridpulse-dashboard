@@ -3,31 +3,33 @@
     python scripts/backtest.py
 
 It picks moments spread over a year, at every second hour of the day. For each one it makes a 48-hour forecast
-from what was known then: demand up to two hours before, and the weather forecast as it was published one
-and two days ahead (Open-Meteo keeps those). Then it compares with what really happened. Hours in which EIA had no
-reading and shows an estimate don't count.
+from what was known then: demand up to two hours before, and the weather forecasts that were out by then (Open-Meteo
+keeps those). A run of the weather model counts from seven hours after its start. The one of 6 PM UTC on December 25,
+2026, was there after 5.6. Then it compares with what really happened. Hours in which EIA had no reading and shows an
+estimate don't count, and moments for which the archive has no weather are left out.
 
 Three things aren't quite as in real life:
 
 - The demand includes corrections that EIA made later, because it doesn't keep its first versions. That is a little too
   kind, above all in the Midwest. See `FIRST_COUNT` in eia.py.
-- For the second day, the weather forecast is two full days old. Open-Meteo takes that from another weather model,
-  which ran 2°F too warm in most months. The real forecast has it for the last eight of its 48 hours only, so the
-  replay is too strict there.
-- Settings such as the 56 days were chosen on some of these days, and the curves of the special days were learned from
-  this year, too. Both matter little: on 60 moments in days that weren't used for any setting (`--moments 120`), the
-  country's error was 1.3% on the first day and 2.2% on the second, against 1.2% and 2.4% here.
+- Settings such as the 56 days were chosen on days of the same year, and the curves of the special days were learned
+  from it, too. So there is a test on a summer that nobody had looked at (`--begin 2025-05-01 --end 2025-10-12
+  --dry-run`). The country's error was 1.0% on the first day and 1.4% on the second there.
+- The weather forecasts are older. The archive has what was forecast one, two and three days before each hour, and not
+  every run. So the run used here is on average 12 hours older than the newest one. That hardly matters: with runs that
+  come out at once, or a day after their start, the country's error is the same to 0.02 points.
 
 For scale it does the same for three rivals: the same hour yesterday, the same hour last week, and the grid
 operators' own day-ahead forecast from EIA.
 
-The comparison with the operators has three traps. Some forecasts lie above or below EIA's demand all year, often
+The comparison with the operators has four traps. Some forecasts lie above or below EIA's demand all year, often
 because the two don't count the same things. The Midwest's is 2% higher, but by the operator's own count of demand it is
 right on average. Anyone can take out such a gap, so it is taken out, in the same way as inside GridPulse's forecast.
 Both sides count only the hours for which there is an operator's forecast. And the national sum leaves out Southern
-Company, see `REWRITTEN` in demand_model.py.
+Company, see `REWRITTEN` in demand_model.py, and the weeks in which EIA's sum is far too low, see `LEAST_FOR_THE_REST`
+in eia.py.
 
-Needs EIA_API_KEY. Takes about five minutes, most of it for reading the weather of 46 cities.
+Needs EIA_API_KEY. Takes about five minutes, most of it for reading the weather of 54 places.
 """
 
 from __future__ import annotations
@@ -37,8 +39,8 @@ import datetime as dt
 import json
 import os
 import sys
-import time
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
+from itertools import product
 from pathlib import Path
 
 import numpy as np
@@ -51,12 +53,14 @@ from gridpulse import demand_model
 from gridpulse._http import RetryClient
 from gridpulse.caiso import CAISOClient
 from gridpulse.eia import EIAClient
-from gridpulse.regions import CITIES, EVERYWHERE, MAIN, REGIONS
+from gridpulse.market import AI_MODEL, FOR_THE_MODEL, MODEL_VALUES, ROOF
+from gridpulse.regions import EVERYWHERE, MAIN, REGIONS
 
 SERIES = [*MAIN, "us48"]
 HOUR, DAY = pd.Timedelta(hours=1), pd.Timedelta(days=1)
-LEADS = {"known": "", "day1": "_previous_day1", "day2": "_previous_day2"}
-VALUES = {"temps": "temperature_2m", "sun": "shortwave_radiation"}
+# Open-Meteo's names for the newest value of an hour, and for what was forecast one, two and three days before it
+LEADS = {"known": "", "day1": "_previous_day1", "day2": "_previous_day2", "day3": "_previous_day3"}
+LATE = 7 * HOUR  # after its start, a run of the weather model is out
 
 
 def read_demand(start: pd.Timestamp, end: pd.Timestamp) -> tuple[pd.DataFrame, pd.DataFrame]:
@@ -74,40 +78,43 @@ def read_demand(start: pd.Timestamp, end: pd.Timestamp) -> tuple[pd.DataFrame, p
 
 
 def read_weather(start: pd.Timestamp, end: pd.Timestamp) -> dict[tuple[str, str], pd.DataFrame]:
-    """Temperature and sunlight as they were, and as they were forecast one and two days before."""
+    """Temperature and sunlight as they were, and as they were forecast one, two and three days before."""
     client = RetryClient(120, source="Open-Meteo")
-    places = [(key, city) for key, cities in CITIES.items() for city in cities]
-    parts = []
-    for first in pd.date_range(start, end, freq="90D"):
-        time.sleep(30 if parts else 0)  # one of these counts as 300 requests, and 600 a minute are free
-        answer = client.get(
-            "https://previous-runs-api.open-meteo.com/v1/forecast",
-            params={
-                "latitude": ",".join(str(city.lat) for _, city in places),
-                "longitude": ",".join(str(city.lon) for _, city in places),
-                "hourly": ",".join(value + lead for value in VALUES.values() for lead in LEADS.values()),
-                "temperature_unit": "fahrenheit",
-                "timezone": "GMT",
-                "start_date": f"{first:%Y-%m-%d}",
-                "end_date": f"{min(first + 89 * DAY, end):%Y-%m-%d}",
-            },
-        ).json()
-        parts += [pd.DataFrame(city["hourly"]).assign(iso=key) for (key, _), city in zip(places, answer, strict=True)]
-    rows = pd.concat(parts)
+
+    def ask(job) -> pd.DataFrame:  # in small pieces, because this archive is slow with large ones
+        (key, place), first = job
+        question = {
+            "latitude": place.lat,
+            "longitude": place.lon,
+            "hourly": ",".join(value + lead for value in MODEL_VALUES.values() for lead in LEADS.values()),
+            "models": AI_MODEL,
+            "temperature_unit": "fahrenheit",
+            "timezone": "GMT",
+            "start_date": f"{first:%Y-%m-%d}",
+            "end_date": f"{min(first + 109 * DAY, end):%Y-%m-%d}",
+            **ROOF,
+        }
+        answer = client.get("https://previous-runs-api.open-meteo.com/v1/forecast", params=question).json()
+        return pd.DataFrame(answer["hourly"]).assign(iso=key)
+
+    with ThreadPoolExecutor(2) as pool:
+        rows = pd.concat(pool.map(ask, product(FOR_THE_MODEL, pd.date_range(start, end, freq="110D"))))
     rows["time"] = pd.to_datetime(rows["time"])
-    return {  # pivot_table averages the cities of a region
+    return {  # pivot_table averages the places of a region
         (name, lead): rows.pivot_table(index="time", columns="iso", values=value + suffix)
-        for name, value in VALUES.items()
+        for name, value in MODEL_VALUES.items()
         for lead, suffix in LEADS.items()
     }
 
 
 def as_seen(weather: dict, name: str, now: pd.Timestamp) -> pd.DataFrame:
-    """What someone knew at `now`: the past, then the forecast from one day before, then from two days before."""
-    day1, day2 = weather[name, "day1"], weather[name, "day2"]
-    return pd.concat(
-        [weather[name, "known"][:now], day1[now + HOUR : now + DAY], day2[now + DAY + HOUR : now + 3 * DAY]]
-    )
+    """What someone knew at `now`: for every hour the newest value in the archive that was out by then."""
+    parts, start = [], None
+    for days, lead in enumerate(LEADS):
+        end = now + days * DAY - LATE
+        parts.append(weather[name, lead][start:end])
+        start = end + HOUR
+    return pd.concat(parts)
 
 
 def published(operators: pd.DataFrame, now: pd.Timestamp) -> pd.DataFrame:
@@ -129,8 +136,10 @@ def replay(job) -> list[dict]:
     """The errors in percent of the 48-hour forecasts of one moment, and those of their rivals."""
     now, demand, operators, weather = job
     known = demand[now - (demand_model.DAYS + 2) * DAY : now - 2 * HOUR]
-    temps, sun = (as_seen(weather, name, now) for name in VALUES)
+    temps, sun = (as_seen(weather, name, now) for name in MODEL_VALUES)
     ours = demand_model.everywhere(known, published(operators, now), temps, sun, now + 48 * HOUR)
+    if not ours.keys() >= set(SERIES):  # Open-Meteo's archive has gaps, such as two weeks in April 2026
+        return []
     # The truth is readings only. Where a region has none, the total holds an estimate, often the operator's forecast
     real = demand.assign(us48=demand["us48"].where(demand[list(REGIONS)].notna().all(axis=1)))
     return [
@@ -169,7 +178,12 @@ def _errors(key: str, now: pd.Timestamp, ours, demand: pd.Series, real: pd.Serie
         "as_listed": theirs["as_listed"].to_numpy() * truth,
     }
     return [
-        {"iso": key, "ahead": i + 1, **{name: (values[i] / truth[i] - 1) * 100 for name, values in rivals.items()}}
+        {
+            "iso": key,
+            "now": now,
+            "ahead": i + 1,
+            **{name: (values[i] / truth[i] - 1) * 100 for name, values in rivals.items()},
+        }
         for i in range(48)
         if truth[i] > 0
     ]
@@ -178,6 +192,7 @@ def _errors(key: str, now: pd.Timestamp, ours, demand: pd.Series, real: pd.Serie
 def main():
     options = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     options.add_argument("--moments", type=int, default=1472)
+    options.add_argument("--begin", help="instead of a year and nine days before the end")
     options.add_argument("--end", default=f"{dt.date.today() - dt.timedelta(days=4):%Y-%m-%d}")
     options.add_argument("--dry-run", action="store_true", help="print the result and don't write it")
     options.add_argument("--tuning-half", action="store_true", help="score the half used for choosing the settings")
@@ -185,7 +200,7 @@ def main():
     load_dotenv()
 
     end = pd.Timestamp(args.end)
-    begin = end - 374 * DAY
+    begin = pd.Timestamp(args.begin) if args.begin else end - 374 * DAY
     with ThreadPoolExecutor(2) as pool:
         read = pool.submit(read_demand, begin - (demand_model.DAYS + 2) * DAY, end + 3 * DAY)
         weather = pool.submit(read_weather, begin - (demand_model.DAYS + 4) * DAY, end + 3 * DAY).result()
@@ -199,6 +214,7 @@ def main():
     with ProcessPoolExecutor(min(6, os.cpu_count() or 1)) as pool:
         errors = pd.DataFrame([row for rows in pool.map(replay, jobs, chunksize=2) for row in rows])
 
+    moments = sorted(errors["now"].unique())
     ways = ["ours", "yesterday", "last_week", "operators", "as_listed"]
     size = errors[ways].abs().assign(iso=errors["iso"], ahead=errors["ahead"])
     first, second = size[size["ahead"] <= 24], size[size["ahead"] > 24]
@@ -207,6 +223,7 @@ def main():
         a, b = (df[df["iso"] == key] for df in (first, second))
         beside = a.dropna(subset=["operators"])
         regions[key] = {
+            "moments": int(errors.loc[errors["iso"] == key, "now"].nunique()),  # those with a real reading
             "error_day_1": round(a["ours"].mean(), 1),
             "error_day_2": round(b["ours"].mean(), 1),
             "range_80_day_1": round(a["ours"].quantile(0.8), 1),

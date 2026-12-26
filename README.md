@@ -50,7 +50,7 @@ The page is open to your own computer only. `gridpulse serve --host 0.0.0.0` ope
 | Day-ahead prices, which only the agent has | the operators' own files, without PJM | settled the day before, for each hour of today and, from about noon, of tomorrow |
 | Projects waiting to connect | the seven markets' public queue lists | days to a month |
 | Planned plants, retail prices, gas | EIA | days to two months |
-| Weather and warnings | Open-Meteo and the National Weather Service. Tonight and tomorrow come from the Service's blend of models | minutes |
+| Weather and warnings | Open-Meteo and the National Weather Service. Tonight and tomorrow come from the Service's blend of models, and the weather for the demand forecast from ECMWF's AI model | minutes. The AI model's newest run is 6 to 15 hours old |
 
 The page and the agent say how old their numbers are, and old ones are marked. When a source fails, its last numbers stay for a few hours, with their age, and weather warnings for one hour. After that the page says what is missing. It doesn't fill the gap with a guess.
 
@@ -60,18 +60,31 @@ The national total is EIA's sum of all utilities, corrected by the same amounts.
 
 ## The demand forecast
 
-EIA publishes the grid operators' own forecasts, but only until midnight. On their own sites some operators look days ahead, each in its own form. GridPulse makes one forecast for the next 48 hours, in the same form for the whole country and eight regions. It's a regression on the last 56 days: hour of the day, kind of day, and the temperature and sunlight in 46 cities. It is refitted every time from the newest data. Thanksgiving, Christmas and eight other days follow curves learned from the past eight years.
+EIA publishes the grid operators' own forecasts, but only until midnight. On their own sites some operators look days ahead, each in its own form. GridPulse makes one forecast for the next 48 hours, in the same form for the whole country and eight regions.
 
-Two more steps make it better:
+It's a regression on the last 56 days: hour of the day, kind of day, temperature and sunlight. It is refitted every time from the newest data. Thanksgiving, Christmas and eight other days follow curves learned from the past eight years. Three more steps made it better for the whole country, and a fourth for single regions. Each line includes the ones above it, all on the same moments of the past year, about 650 of them:
 
-- **The whole country is the sum of its parts:** the eight regions, the utilities of the Southeast, of Florida and of the West, and the rest. Each part sees only its own weather. The single regression that was here before had to sort out the weather of ten areas at once, and was off by 1.7% on the first day. The sum is off by 1.3%.
-- **From the morning to midnight, when EIA has it, the grid operator's forecast counts for two thirds.** It is put right first, by its steady gap to EIA's demand and by its newest miss. In seven regions, over the same hours, the operators alone were off by 1.9% on average, GridPulse alone by 2.5%, and the two together by 1.6%. New England is the exception, where the operator alone is better. Most of that gain over the operators comes from knowing the demand of the last hours, which they didn't when they made their forecast.
+| Average miss for the whole country | First 24 hours | Hours 25 to 48 |
+|---|---|---|
+| One regression for the total | 1.7% | 2.6% |
+| Each part of the country with its own weather, then added up | 1.3% | 1.8% |
+| plus the operators' forecasts, while EIA has them | 1.2% | 1.8% |
+| plus the weather from an AI model | 1.1% | 1.5% |
+| plus solar panels on roofs, and more places in New England and the Midwest | 1.1% | 1.5% |
+| For scale: the same as yesterday | 3.5% | 5.5% |
 
-`scripts/backtest.py` replays the past year, at 736 moments, with the demand and the weather forecasts of each moment. EIA's later corrections are in that demand, because it keeps no first versions. For the whole country the forecast was off by 1.2% on average for the first 24 hours, and "same as yesterday" by 3.5%. For the 24 hours after that it was 2.4% against 5.5%, which is on the strict side, because the replay gets older weather forecasts for them than the real thing. The hardest region is New England, with 3.7% on the first day.
+- **Own weather:** the eight regions, the utilities of the Southeast, of Florida and of the West, and the rest each see only their own weather. A single regression had to sort out the weather of ten areas at once.
+- **The operators' forecasts** count for two thirds from the morning to midnight. They are put right first, by their steady gap to EIA's demand and by their newest miss. In seven regions, over the hours until midnight, the operators alone were off by 1.9% on average, GridPulse alone by 2.0%, and the two together by 1.5%. About half of the gain over the operators comes from knowing the demand of the last hours, which they didn't when they made their forecasts. New England is the exception, where the operator alone is better.
+- **The AI model** is the one of the European weather centre, ECMWF. With it, the forecast was better in every region than with Open-Meteo's usual choice, which steps in only when the AI model has gaps. It helped most in summer: in July and August the country's error on the first day fell from 1.3% to 0.9%. From September to December it stayed at 1.2%, and only the second day got better, from 1.9% to 1.6%.
+- **Solar panels on roofs** take megawatts off the demand, and the grid operator can't see how many. It is the same amount whether much power is used or little. So the model adds to the past demand what the panels may have made, forecasts that sum, and takes off what they will make. How much fits is found anew each time. With that and eight more places for the weather, the error on the first day became 5% smaller in California, 7% in New England and 4% in the Midwest.
 
-The grid operators' own forecasts are still a little better for the whole country, with 1.1% over the same hours. By region, their lead runs from next to nothing in the Mid-Atlantic to 1.5 points in New England. And the comparison is kind to GridPulse, which knows the newest demand and uses their forecasts until midnight, while most of theirs were made the day before. What GridPulse adds is one forecast in the same form for every region, which goes on where the federal data stops.
+`scripts/backtest.py` replays the year with what was known at each moment: the demand, and the runs of the weather model that were out by then. Two things that nobody knew then are in it: EIA's later corrections of the demand, because EIA keeps no first versions, and settings that were chosen on days of the same year. So there is a second test, on a summer that nobody had looked at, May 1 to October 12, 2025. The country's error was 1.0% on the first day and 1.4% on the second there. The version without the AI model, the roofs and the extra places had 1.3% and 2.0%.
 
-That comparison has a trap. Some operators' forecasts are above or below EIA's demand in every usual hour, often because the two don't count the same things. The Midwest's is about 2% higher, though by the operator's own count it is right on average. The script takes such a steady gap out, and the page and the agent mention it. In the Plains it is about 10%, too much for a fair comparison, so that region is left out. So is Southern Company in the national sum, because about a week later EIA's copies of its forecasts are replaced by numbers that nearly equal the demand.
+The script repeats the last two lines of the table. The others were measured once, on December 25, 2026. The first three are a little too good: the archive lacks some of the weather runs that the page would have had, and later ones stand in for them. So the AI model helps at least as much as the table says. The hardest region is New England, with 2.9% on the first day.
+
+The grid operators' own forecasts are still a little better. For the whole country they were off by 0.9% over the same hours of the first day, and GridPulse by 1.1%. By region, they lead in five of seven, by 0.1 to 0.7 points. The Northwest is a tie, and in the Mid-Atlantic GridPulse leads by 0.2. The comparison is kind to GridPulse, which knows the newest demand and uses their forecasts until midnight, while most of theirs were made the day before. What GridPulse adds is one forecast in the same form for every region, which goes on where the federal data stops.
+
+That comparison has three traps. Some operators' forecasts are above or below EIA's demand in every usual hour, often because the two don't count the same things. The Midwest's is about 2% higher, though by the operator's own count it is right on average. The script takes such a steady gap out, and the page and the agent mention it. In the Plains it is about 10%, too much for a fair comparison, so that region is left out. In the operators' national sum, Southern Company is left out, too, because about a week later EIA's copies of its forecasts are replaced by numbers that nearly equal the demand. And for three weeks in January and February 2026, EIA's sum lacked about 13 GW of forecasts. GridPulse notices that now, and those weeks don't count. With them, the operators would look no better than GridPulse.
 
 `scripts/holidays.py` learns the special days and tests them on years it hasn't seen. On those days, the average error of seven regions fell from 3.8% to 2.9%, with the weather as it turned out.
 
@@ -116,6 +129,5 @@ After each answer, code compares the figures in it with the tool results. A figu
 
 ## What I'd fix next
 
-- The demand forecast isn't as good as the grid operators' own. New England's has the largest error, probably because so much solar power there sits on roofs, where no meter tells the operator how much it makes.
-- The weather behind the forecast comes from one source. In a first test for Texas, the average of two others made the error of the second day a quarter smaller.
+- The demand forecast is still behind the grid operators', with 1.1% against 0.9% for the whole country. The gap is widest in New England, with 2.9% against 2.2%. So much solar power sits on roofs there, where the operator can't see how much it makes.
 - The check on the agent's answers looks at figures. It misses some, and it doesn't notice a wrong explanation around a right number. Most mistakes that are left are of that kind.
